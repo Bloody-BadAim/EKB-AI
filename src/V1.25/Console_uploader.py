@@ -39,7 +39,7 @@ if __name__ == "__main__":
     # Construct the path to the Downloads folder
     files_directory_path = os.path.join(home_dir, "Downloads")
     #files_directory_path = r"C:\Users\Micha\Downloads"
-    single_file_path = f"{files_directory_path}\\gebruikershandleiding-com_271017.pdf"
+    single_file_path = "src/pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
     users_file_path = 'users.json'
 
     file_handler = FileHandler()
