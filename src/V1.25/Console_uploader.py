@@ -32,9 +32,14 @@ from VectorStoreManager import VectorStoreManager
 from io import BytesIO
 
 if __name__ == "__main__":
-    toggle=0#0 om vectorstore op te slaan en 1 is om de omgezette data alleen te zien
-    files_directory_path = "C:\\Users\\jasperv\\Downloads\\gebruikershandleiding-com_251523"
-    single_file_path="C:\\Users\\jasperv\\Downloads\\gebruikershandleiding-com_251523\\gebruikershandleiding-com_251523.pdf"
+    toggle=0 #0 om vectorstore op te slaan en 1 is om de omgezette data alleen te zien
+
+    home_dir = os.path.expanduser("~")
+
+    # Construct the path to the Downloads folder
+    files_directory_path = os.path.join(home_dir, "Downloads")
+    #files_directory_path = r"C:\Users\Micha\Downloads"
+    single_file_path = f"{files_directory_path}\\gebruikershandleiding-com_271017.pdf"
     users_file_path = 'users.json'
 
     file_handler = FileHandler()
