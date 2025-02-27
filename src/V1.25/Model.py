@@ -25,7 +25,7 @@ class Model:
             "retriever search type": "similarity_score_threshold",
             "retriever k value": 5,
             "retriever score threshold": 0.2,
-            "system prompt": "You are a helpful assistant."
+            "system prompt": "You are a helpful assistant.",
             "answer is only context": False
         }
         
