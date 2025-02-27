@@ -37,10 +37,28 @@ class DocumentProcessor:
             self.settings = {**self.default_settings, **settings}
         else:
             self.settings = self.default_settings
-                   
+
     @staticmethod
-    def translate_nl_to_en(text: str) -> str:
-        """Translate text from Dutch to English."""
+    def translate_nl_to_en(text):
+        # Check if required languages are installed
+        available_languages = [lang.code for lang in argostranslate.translate.get_installed_languages()]
+        if "nl" not in available_languages or "en" not in available_languages:
+            print("Dutch-to-English translation model is missing! Installing now...")
+            argostranslate.package.update_package_index()
+            available_packages = argostranslate.package.get_available_packages()
+
+            package_to_install = next(
+                (p for p in available_packages if p.from_code == "nl" and p.to_code == "en"), None
+            )
+
+            if package_to_install:
+                argostranslate.package.install_from_path(package_to_install.download())
+                print("Translation model installed successfully.")
+            else:
+                print("Translation package not found.")
+                return "Translation unavailable"
+
+        # Proceed with translation
         return argostranslate.translate.translate(text, "nl", "en")
     @staticmethod
     def translate_en_to_nl(text: str) -> str:
