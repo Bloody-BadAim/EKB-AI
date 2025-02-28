@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """
 Created on Wed Feb 12 13:17:02 2025
@@ -40,7 +41,7 @@ warnings.filterwarnings("ignore", message="No relevant docs were retrieved.*", c
 
 if __name__ == "__main__":
     # Initialize components
-    folder_path = "..\src\\pdf--faiss-databases\\Test\\(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
+    folder_path = "..\\..\\src\\pdf--faiss-databases\\Test\\(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
     file_handler = FileHandler()
     settings = file_handler.read_data(file_path="settings.json")
     vectorstoremanager = VectorStoreManager(settings)
