@@ -1,7 +1,5 @@
 # Project AAI EKB
 
-# Document Processing & Vector Store System
-
 ## Overview
 This system processes PDF documents, extracts text and tabular data, and creates searchable vector stores using FAISS (Facebook AI Similarity Search) and HuggingFace embeddings. It's designed to enable semantic search capabilities across document collections.
 
