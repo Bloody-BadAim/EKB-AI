@@ -1,0 +1,22 @@
+# Ignore environment folder
+myenv/
+
+# Byte-compiled and cache files
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+env/
+*.env
+
+# Logs
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# IDE settings
+.vscode/
+.idea/
