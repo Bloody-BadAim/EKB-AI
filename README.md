@@ -1,5 +1,71 @@
 # Project AAI
 
+# Document Management System
+
+## Overview
+This system appears to be a document management solution with functionality for uploading, retrieving, and processing documents. It includes components for file handling, vector storage management, and console-based operations.
+
+## File Structure
+- `Console_retriever.py` - Console interface for document retrieval operations
+- `Console_uploader.py` - Console interface for document uploading operations
+- `DocumentProcessor.py` - Handles document processing logic
+- `FileHandler.py` - Manages file operations
+- `MainUploader.py` - Main entry point for uploading functionality
+- `Model.py` - Contains data models and core business logic
+- `UploadedFileMimic.py` - Likely provides a interface or abstraction for uploaded files
+- `VectorStoreManager.py` - Manages vector embeddings for document retrieval
+
+## Configuration Files
+- `settings.json` - Contains application settings and configuration
+- `users.json` - User data and permissions
+- `requirements.txt` - Lists required Python packages
+- `setup_venv.bat` - Script to set up a virtual environment
+- `Utiltxt` - Utility functions or additional documentation
+
+## Installation
+
+### Prerequisites
+- Python 3.x (version specified in requirements.txt)
+- Required packages listed in requirements.txt
+
+### Setup
+1. Clone this repository
+2. Run the setup script:
+   ```
+   setup_venv.bat
+   ```
+3. Install dependencies:
+   ```
+   pip install -r requirements.txt
+   ```
+
+## Usage
+
+### Document Upload
+To upload documents to the system:
+```
+python MainUploader.py
+```
+Or use the console-based uploader:
+```
+python Console_uploader.py
+```
+
+### Document Retrieval
+To retrieve documents from the system:
+```
+python Console_retriever.py
+```
+
+## Configuration
+Modify `settings.json` to adjust application settings.
+
+## User Management
+User information and permissions are stored in `users.json`.
+
+## License
+
+## Contributing
 
 
 ## Getting started
