@@ -1,6 +1,4 @@
-# Project AAI
-
-# Document Management System
+# Project AAI EKB
 
 ## Overview
 This system appears to be a document management solution with functionality for uploading, retrieving, and processing documents. It includes components for file handling, vector storage management, and console-based operations.
