@@ -1,93 +1,142 @@
-# Project AAI
+# Project AAI EKB
 
+## Overview
+This system processes PDF documents, extracts text and tabular data, and creates searchable vector stores using FAISS (Facebook AI Similarity Search) and HuggingFace embeddings. It's designed to enable semantic search capabilities across document collections.
 
+## Components
 
-## Getting started
+### Key Classes
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+1. **VectorStoreManager**
+   - Manages the creation, loading, and deletion of vector stores
+   - Handles document processing workflows
+   - Supports incremental updates to existing vector stores
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+2. **DocumentProcessor**
+   - Extracts text and tables from PDFs
+   - Processes tables and validates their content
+   - Translates content between Dutch and English
+   - Creates optimized text chunks for embedding
 
-## Add your files
+3. **FileHandler**
+   - Handles file organization and processing
+   - Validates uploaded documents
 
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
+4. **Console Applications**
+   - `Console_uploader.py`: Command-line tool for uploading documents to vector stores
+   - `Console_retriever.py`: Command-line tool for querying vector stores
 
+## Key Features
+
+- **Multi-language Support**: Automated translation between Dutch and English using Argostranslate
+- **Parallel Processing**: Utilizes both process and thread pools for efficient document processing
+- **Table Handling**: Intelligent extraction and validation of tabular data
+- **Incremental Updates**: Ability to add documents to existing vector stores
+- **Optimized Chunking**: Text splitting with overlap for better semantic search results
+- **Memory Management**: Explicit GPU memory cleanup to prevent CUDA OOM errors
+
+## How It Works
+
+1. **Document Upload**:
+   - Files are collected from a specified directory
+   - Each document is processed to extract text and tables
+   - Text is optionally translated from Dutch to English
+
+2. **Vector Store Creation**:
+   - Text is split into chunks with controlled overlap
+   - Chunks are embedded using HuggingFace models
+   - FAISS indexes are created for vector similarity search
+   - Metadata is preserved for source tracking
+
+3. **Querying**:
+   - User queries are processed and optionally translated
+   - Vector similarity search retrieves relevant document chunks
+   - Results maintain reference to source documents and page numbers
+
+## Configuration
+
+The system uses a settings.json file with the following key parameters:
+
+```json
+{
+  "embeddings model files": "path/to/models",
+  "database directory path": "path/to/databases",
+  "embeddings name": "sentence-transformers/all-MiniLM-L6-v2",
+  "nr of workers": 1,
+  "invalid table threshold % filled": 25,
+  "replace nr of patterns in text": 4,
+  "chunk size": 1024,
+  "chunk overlap %": 20,
+  "include TOC": false,
+  "include tables": false,
+  "retriever search type": "similarity",
+  "retriever k value": 4,
+  "retriever score threshold": 0.5
+}
 ```
-cd existing_repo
-git remote add origin https://gitlab.fdmci.hva.nl/applied-artificial-intelligence/2024-2025-semester-1/project-aai.git
-git branch -M main
-git push -uf origin main
-```
-
-## Integrate with your tools
-
-- [ ] [Set up project integrations](https://gitlab.fdmci.hva.nl/applied-artificial-intelligence/2024-2025-semester-1/project-aai/-/settings/integrations)
-
-## Collaborate with your team
-
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
 
 ## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+### Creating a Vector Store
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+```python
+from VectorStoreManager import VectorStoreManager
+from FileHandler import FileHandler
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+file_handler = FileHandler()
+settings = file_handler.read_data("settings.json")
+vector_store_manager = VectorStoreManager(settings)
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+files = file_handler.get_documents_from_directory("path/to/files")
+vector_store_manager.create_new_saved_vectorstore(
+    save_as="my_vector_store",
+    files=files,
+    department="Marketing"
+)
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+### Querying a Vector Store
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+```python
+from VectorStoreManager import VectorStoreManager
+from FileHandler import FileHandler
 
-## License
-For open source projects, say how it is licensed.
+file_handler = FileHandler()
+settings = file_handler.read_data("settings.json")
+vector_store_manager = VectorStoreManager(settings)
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+# Load existing vector store
+folder_path = "path/to/vector_store"
+vectorstore = vector_store_manager.load_vector_db(
+    folder_path=folder_path,
+    embeddings_model=settings["embeddings name"]
+)
+
+# Create retriever
+retriever = vectorstore.as_retriever(
+    search_type=settings["retriever search type"],
+    search_kwargs={
+        "k": settings["retriever k value"],
+        "score_threshold": settings["retriever score threshold"]
+    }
+)
+
+# Query
+query = "What is the project timeline?"
+results = retriever.invoke(query)
+```
+
+## Dependencies
+
+- langchain
+- FAISS
+- HuggingFace Transformers
+- pdfplumber
+- argostranslate
+- pandas
+- tqdm
+- PyTorch
+
+## Virtual Environment
+
+Both console applications are designed to run in a virtual environment named "myenv". If executed outside this environment, they will automatically switch to using the correct Python interpreter.
