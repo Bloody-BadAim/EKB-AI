@@ -1,25 +1,25 @@
 # Packages
 
-- config
+## config
 
 Configuration module for managing application settings and user data.
 
-- core
+## core
 
 Core module containing the main ML models and vector store functionality.
 
-- data_acess
+## data_acess
 
 Data access module for file handling and storage operations.
 
-- interface
+## interface
 
 Interfaces module for user interaction components.
 
-- services
+## services
 
 Services module for document processing and business logic.
 
-- utils 
+## utils 
 
 Module containing helper utilities for document processing and general project functionality
