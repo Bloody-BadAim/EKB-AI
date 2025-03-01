@@ -21,4 +21,5 @@ Interfaces module for user interaction components.
 Services module for document processing and business logic.
 
 - utils 
+
 Module containing helper utilities for document processing and general project functionality
