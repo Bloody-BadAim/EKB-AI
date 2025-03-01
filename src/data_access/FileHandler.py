@@ -15,7 +15,7 @@ from filelock import FileLock
 from pathlib import Path
 from typing import List, Union, Dict, Optional
 
-from UploadedFileMimic import UploadedFileMimic
+from src.data_access.UploadedFileMimic import UploadedFileMimic
 
 # Constants
 ILLEGAL_TERMS = {

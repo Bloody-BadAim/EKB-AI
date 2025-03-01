@@ -18,7 +18,7 @@ from concurrent.futures import ProcessPoolExecutor
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from typing import List, Dict, Tuple, Optional, Union
 
-from UploadedFileMimic import UploadedFileMimic
+from src.data_access.UploadedFileMimic import UploadedFileMimic
 
 class DocumentProcessor:
     """Processes PDFs, extracts text, and handles tables."""

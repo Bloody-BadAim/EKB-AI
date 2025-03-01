@@ -19,9 +19,9 @@ from torch import cuda
 from tqdm import tqdm
 from typing import List, Set, Optional
 
-from DocumentProcessor import DocumentProcessor
-from UploadedFileMimic import UploadedFileMimic
-from FileHandler import FileHandler
+from src.services.DocumentProcessor import DocumentProcessor
+from src.data_access.UploadedFileMimic import UploadedFileMimic
+from src.data_access.FileHandler import FileHandler
 
 
 
