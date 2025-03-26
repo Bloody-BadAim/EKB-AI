@@ -12,7 +12,7 @@ from src.core.VectorStoreManager import VectorStoreManager
 from src.services.DocumentProcessor import DocumentProcessor
 import warnings
 
-# Suppress warningshoe 
+# Suppress warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="langchain_core.vectorstores")
 warnings.filterwarnings("ignore", message="No relevant docs were retrieved.*", category=UserWarning)
 
