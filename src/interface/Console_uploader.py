@@ -1,21 +1,14 @@
 import sys
 import os
 from pathlib import Path
-import subprocess  # <-- Add this
-
+import subprocess
+import datetime
+from io import BytesIO
 
 from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
-from io import BytesIO
-
-import os
-import datetime
-from io import BytesIO
-
-
-
 
 def get_home_directory():
     """
@@ -134,9 +127,12 @@ def process_documents_and_vectorstore():
     toggle = 0
 
     home_dir = get_home_directory()
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
     files_directory_path = os.path.join(home_dir, "Downloads")
-    single_file_path = r"srcOLD/pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
+    single_file_path = os.path.join(project_root, "pdf--faiss-databases", "Test",
+                                    "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2",
+                                    "pdfs")
 
     file_handler = FileHandler()
     settings = file_handler.read_data(file_path="../settings.json")
