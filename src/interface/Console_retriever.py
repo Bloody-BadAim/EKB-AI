@@ -145,6 +145,6 @@ def handle_query_loop(folder_path, settings):
 
 if __name__ == "__main__":
     VenvManager.activate_venv()
-    folder_path = "../../srcOLD\\pdf--faiss-databases\\Test\\(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
+    folder_path = r"../../pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
     settings = load_settings()
     handle_query_loop(folder_path, settings)

@@ -121,7 +121,7 @@ def process_documents_and_vectorstore():
     """
     Main logic to handle the toggle between creating a vector store or processing a document.
 
-    If toggle is 0, it creates a new vector store from documents in the Downloads folder.
+    If toggle is 0, it creates a new vector store from documents in the Data folder.
     If toggle is 1, it processes a specific PDF file, extracts information, translates, and creates text chunks.
     """
     toggle = 0
@@ -129,7 +129,8 @@ def process_documents_and_vectorstore():
     home_dir = get_home_directory()
     project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    files_directory_path = os.path.join(home_dir, "Downloads")
+    files_directory_path = os.path.join(project_root, "Data")
+    #files_directory_path = os.path.join(home_dir, "Downloads")
     single_file_path = os.path.join(project_root, "pdf--faiss-databases", "Test",
                                     "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2",
                                     "pdfs")
@@ -138,6 +139,7 @@ def process_documents_and_vectorstore():
     settings = file_handler.read_data(file_path="../settings.json")
 
     if toggle == 0:
+        print(f"Getting files from {files_directory_path}")
         files = get_files_from_directory(files_directory_path)
         create_vector_store(files, settings)
     elif toggle == 1:
