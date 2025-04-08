@@ -11,6 +11,7 @@ from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
 from src.services.DocumentProcessor import DocumentProcessor
 import warnings
+import os
 
 # Suppress warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="langchain_core.vectorstores")
@@ -145,6 +146,11 @@ def handle_query_loop(folder_path, settings):
 
 if __name__ == "__main__":
     VenvManager.activate_venv()
-    folder_path = r"../../pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
+    PROJECT_ROOT = os.path.abspath(os.path.join(__file__, "../../.."))
+
+    # Construct the correct folder path
+    folder_path = os.path.join(
+        PROJECT_ROOT, "pdf--faiss-databases", "Test", "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
+    )
     settings = load_settings()
     handle_query_loop(folder_path, settings)
