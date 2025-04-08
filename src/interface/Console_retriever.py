@@ -5,19 +5,24 @@ Created on Wed Feb 12 13:17:02 2025
 
 @author: JasperV
 """
+import sys
+import os
+
+# Zorg ervoor dat Python de projectmap correct herkent
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
+sys.path.insert(0, PROJECT_ROOT)
 
 from src.utils.VenvManager import VenvManager
 from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
 from src.services.DocumentProcessor import DocumentProcessor
 import warnings
-import os
 
 # Suppress warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="langchain_core.vectorstores")
 warnings.filterwarnings("ignore", message="No relevant docs were retrieved.*", category=UserWarning)
 
-def load_settings(file_path="../settings.json"):
+def load_settings():
     """
     Loads the settings from the specified file.
 
@@ -27,8 +32,11 @@ def load_settings(file_path="../settings.json"):
     Returns:
         dict: The settings data from the JSON file.
     """
+    settings_path = os.path.join(PROJECT_ROOT, "src", "settings.json")
+    print("Instellingen bestand wordt gezocht op:", settings_path)
+
     file_handler = FileHandler()
-    return file_handler.read_data(file_path=file_path)
+    return file_handler.read_data(file_path=settings_path)
 
 
 def initialize_vectorstore(folder_path, settings):

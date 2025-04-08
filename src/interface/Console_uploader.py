@@ -1,4 +1,5 @@
 import sys
+sys.path.insert(0, 'C:/gitlab/Semester 4/piipuurooyuu78')
 import os
 from pathlib import Path
 import subprocess  # <-- Add this
@@ -37,6 +38,8 @@ def get_files_from_directory(directory_path):
     Returns:
         list: A list of documents found in the specified directory.
     """
+    print("Huidige werkdirectory:", os.getcwd())
+    print("Zoekt naar bestand:", os.path.abspath("../settings.json"))
     file_handler = FileHandler()
     return file_handler.get_documents_from_directory(directory_path)
 
@@ -139,7 +142,11 @@ def process_documents_and_vectorstore():
     single_file_path = r"srcOLD/pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
 
     file_handler = FileHandler()
-    settings = file_handler.read_data(file_path="../settings.json")
+    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    settings_path = os.path.join(BASE_DIR, "settings.json")
+
+    print("Instellingen bestand wordt gezocht op:", settings_path)
+    settings = file_handler.read_data(file_path=settings_path)
 
     if toggle == 0:
         files = get_files_from_directory(files_directory_path)
