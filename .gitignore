@@ -1,15 +1,3 @@
-.ipynb_checkpoints
-*/.ipynb_checkpoints/*
-
-/myenv
-*/data
-/srcOLD
-/.idea
-
-# VSCode
-.vscode
-*/.vscode/*
-
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -126,6 +114,26 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
-#Data files
-*/Data
-/srcOLD
+
+# Ignore environment folder
+myenv/
+
+# Byte-compiled and cache files
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+env/
+*.env
+
+# Logs
+*.log
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# IDE settings
+.vscode/
+.idea/

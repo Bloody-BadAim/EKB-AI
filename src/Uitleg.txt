@@ -1,0 +1,2 @@
+gebruik de setup_venv.bat om een virtuele omgeving te maken voor alle benodigde packages. deze worden geinstalleerd met requirements.txt.
+Deze virtuele environment wordt gebruikt in de code, hierdoor hoeven jullie als het goed is niets aan te passen en hopelijk werkt de code in een keer :)
