@@ -11,7 +11,7 @@ import gc
 import datetime
 import pickle
 from langchain_core.documents import Document
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExecutor
 from torch import cuda
@@ -392,3 +392,5 @@ class VectorStoreManager:
         sanitized_embeddingsname = embeddingsname.replace("/", "SLASH")
         save_as_with_embeddingsname = f"{string}___{sanitized_embeddingsname}"
         return save_as_with_embeddingsname
+    
+    print("VectorStoreManager initialized.")

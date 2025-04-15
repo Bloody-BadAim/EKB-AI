@@ -145,3 +145,5 @@ class DocumentProcessor:
         text = re.sub(r'\(cid:\d+\)', '', text)
         text = re.sub(fr'[.\s]{{{nr_patterns},}}', '...', text)
         return text.strip()
+    
+    print("✅ DocumentProcessor ran successfully")
