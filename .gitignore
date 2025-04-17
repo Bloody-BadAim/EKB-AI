@@ -89,7 +89,7 @@ celerybeat-schedule
 
 # Environments
 .env
-.venv
+myenv
 env/
 venv/
 ENV/
@@ -126,6 +126,8 @@ __pycache__/
 # Virtual environments
 env/
 *.env
+*/myenv
+*/V1.25
 
 # Logs
 *.log
