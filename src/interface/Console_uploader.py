@@ -41,7 +41,7 @@ def get_files_from_directory(directory_path):
     return file_handler.get_documents_from_directory(directory_path)
 
 
-def create_vector_store(files, settings, department='Test'):
+def create_vector_store(files, settings, department):
     """
     Creates a new vector store using the provided files and settings.
 
@@ -75,7 +75,7 @@ def extract_pdf_information(pdf_path, settings):
         return document_processor.extract_information_parallel(pdf_stream, max_pages=None)
 
 
-def combine_extracted_data(settings, tables, texts, include_tables=False):
+def combine_extracted_data(settings, tables, texts, include_tables=True):
     """
     Combines the extracted tables and text content into a single document.
 
@@ -128,28 +128,30 @@ def process_documents_and_vectorstore():
     """
     Main logic to handle the toggle between creating a vector store or processing a document.
 
-    If toggle is 0, it creates a new vector store from documents in the Downloads folder.
+    If toggle is 0, it creates a new vector store from documents in the Data folder.
     If toggle is 1, it processes a specific PDF file, extracts information, translates, and creates text chunks.
     """
-    toggle = 0
+    toggle = 1
 
     home_dir = get_home_directory()
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-    files_directory_path = os.path.join(home_dir, "Downloads")
-    single_file_path = r"srcOLD/pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
+    data_directory = PROJECT_ROOT / "Data"
+
+    files_directory_path = os.path.join(PROJECT_ROOT, "Data")
+    single_file_path = data_directory / "AttentionIsAllYouNeed.pdf"
 
     file_handler = FileHandler()
     settings = file_handler.read_data(file_path="../settings.json")
 
     if toggle == 0:
         files = get_files_from_directory(files_directory_path)
-        create_vector_store(files, settings)
+        create_vector_store(files, settings,department='Test')
     elif toggle == 1:
-        tables, texts, excluded_table_of_contents = extract_pdf_information(single_file_path, settings)
+        tables, texts = extract_pdf_information(str(single_file_path), settings) # ,excluded_table_of_contents
         combined = combine_extracted_data(settings, tables, texts)
         combined_translated = translate_text_to_english(settings, combined)
-        create_chunks_from_text(settings, combined_translated, single_file_path)
-
+        create_chunks_from_text(settings, combined_translated, str(single_file_path))
 
 if __name__ == "__main__":
     VenvManager.activate_venv()
