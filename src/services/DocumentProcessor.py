@@ -4,6 +4,9 @@ import re
 import datetime
 import pdfplumber
 import pandas as pd
+from PIL import Image
+from typing import List, Union
+from io import BytesIO
 import argostranslate.package
 import argostranslate.translate
 
@@ -12,13 +15,19 @@ from concurrent.futures import ProcessPoolExecutor
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from typing import List, Dict, Tuple, Optional, Union
 
-from unstructured.documents.elements import *
+try:
+    from unstructured.documents.elements import Table
+    print("Table is correct geïmporteerd!")
+except ModuleNotFoundError as e:
+    print(f"Fout bij importeren van Table: {e}")
+
+
 from unstructured.partition.pdf import partition_pdf
 from src.data_access.UploadedFileMimic import UploadedFileMimic
 
 
 class DocumentProcessor:
-    """Processes PDFs, extracts text, and handles tables."""
+    """Processes PDFs, extracts text, tables, and images."""
 
     def __init__(self, settings=None):
         self.default_settings = {
@@ -29,9 +38,8 @@ class DocumentProcessor:
             "nr of workers": 1,
             "include TOC": False,
             "include tables": True,
-            "include images": True,
+            "include images": False,  # Zet afbeeldingen op False
         }
-        # Als er aangepaste instellingen zijn, werk de standaardinstellingen bij
         if settings is not None:
             self.settings = {**self.default_settings, **settings}
         else:
@@ -160,6 +168,14 @@ class DocumentProcessor:
 
         return all_texts
 
+    def extract_images_with_pdfplumber(self, pdf_path: Union[str, BytesIO], output_format: str = "PNG") -> List:
+        """Temporarily disabled image extraction."""
+        return []
+
+    def process_pdf_images(self, pdf_file: UploadedFileMimic, output_format: str = "PNG") -> List:
+        """Temporarily disabled image processing."""
+        pass
+
     def create_chunks_from_text(self, text: str, file_name: str, last_updated: datetime.datetime) -> List[str]:
         """Split text into chunks for vectorization."""
         chunk_overlap = int(self.settings["chunk size"] * (self.settings["chunk overlap %"] / 100))
@@ -211,3 +227,15 @@ class DocumentProcessor:
             all_tables.extend(tables)
 
         return all_chunks, all_tables
+
+
+# Example usage
+processor = DocumentProcessor()
+pdf_file = UploadedFileMimic(name="example.pdf", content=b"...")  # Replace with actual file content
+extracted_images = processor.extract_images_with_pdfplumber(pdf_file)
+
+if extracted_images:
+    for i, image in enumerate(extracted_images):
+        image.save(f"extracted_image_{i + 1}.png")  # Save images to disk
+else:
+    print("No images extracted.")

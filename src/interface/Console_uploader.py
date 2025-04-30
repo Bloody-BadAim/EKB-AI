@@ -1,8 +1,12 @@
 import sys
+sys.path.append(r"C:\gitlab\Semester 4\piipuurooyuu78")
 import os
 from pathlib import Path
 import subprocess  # <-- Add this
 
+# Voeg de projectroot toe aan sys.path
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
+sys.path.insert(0, PROJECT_ROOT)
 
 from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
@@ -13,9 +17,6 @@ from io import BytesIO
 import os
 import datetime
 from io import BytesIO
-
-
-
 
 def get_home_directory():
     """

@@ -16,6 +16,7 @@ echo Created virtual environment: %VENV_NAME%
 
 REM Activate venv and install requirements
 call %VENV_NAME%\Scripts\activate
+pip install --upgrade pip
 pip install -r %REQUIREMENTS_FILE%
 deactivate
 
