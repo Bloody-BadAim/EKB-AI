@@ -1,31 +1,26 @@
 import sys
-sys.path.insert(0, 'C:/gitlab/Semester 4/piipuurooyuu78')
 import os
 from pathlib import Path
-import subprocess  # <-- Add this
+from io import BytesIO
+import datetime
 
+project_root = Path(__file__).resolve().parent.parent.parent
+sys.path.append(str(project_root))
 
 from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
-from io import BytesIO
-
-import os
-import datetime
-from io import BytesIO
 
 
-
-
-def get_home_directory():
+def get_project_root():
     """
-    Returns the home directory of the current user.
+    Returns the root directory of the project.
 
     Returns:
-        str: The path to the home directory.
+        str: The path to the project root.
     """
-    return os.path.expanduser("~")
+    return Path(__file__).resolve().parent.parent.parent
 
 
 def get_files_from_directory(directory_path):
@@ -131,31 +126,30 @@ def process_documents_and_vectorstore():
     """
     Main logic to handle the toggle between creating a vector store or processing a document.
 
-    If toggle is 0, it creates a new vector store from documents in the Downloads folder.
+    If toggle is 0, it creates a new vector store from documents in the Data folder.
     If toggle is 1, it processes a specific PDF file, extracts information, translates, and creates text chunks.
     """
     toggle = 0
 
-    home_dir = get_home_directory()
+    project_root = get_project_root()
 
-    files_directory_path = os.path.join(home_dir, "Downloads")
-    single_file_path = r"srcOLD/pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
+    files_directory_path = project_root / "Data"
+    single_file_path = project_root / "pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
 
     file_handler = FileHandler()
-    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    settings_path = os.path.join(BASE_DIR, "settings.json")
+    settings_path = project_root / "src/settings.json"
 
     print("Instellingen bestand wordt gezocht op:", settings_path)
-    settings = file_handler.read_data(file_path=settings_path)
+    settings = file_handler.read_data(file_path=str(settings_path))
 
     if toggle == 0:
-        files = get_files_from_directory(files_directory_path)
+        files = get_files_from_directory(str(files_directory_path))
         create_vector_store(files, settings)
     elif toggle == 1:
-        tables, texts, excluded_table_of_contents = extract_pdf_information(single_file_path, settings)
+        tables, texts, excluded_table_of_contents = extract_pdf_information(str(single_file_path), settings)
         combined = combine_extracted_data(settings, tables, texts)
         combined_translated = translate_text_to_english(settings, combined)
-        create_chunks_from_text(settings, combined_translated, single_file_path)
+        create_chunks_from_text(settings, combined_translated, str(single_file_path))
 
 
 if __name__ == "__main__":
