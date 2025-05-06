@@ -67,9 +67,10 @@ class DocumentProcessor:
 
         return argostranslate.translate.translate(text, "nl", "en")
 
-    def process_pdf_text(self, pdf_file: UploadedFileMimic) -> Tuple[str, datetime.datetime, str, List[Table]]:
+    def process_pdf_text(self, pdf_file: BytesIO, file_name: str) -> Tuple[str, datetime.datetime, str, List[Table]]:
         """Process a PDF file and extract text and tables using Unstructured."""
-        with io.BytesIO(pdf_file.read()) as pdf_stream:
+        print(f"Processing PDF: {file_name}")
+        with pdf_file as pdf_stream:
             # Extract text
             texts = self.extract_text_with_pdfplumber(pdf_stream)
 
@@ -89,13 +90,7 @@ class DocumentProcessor:
         if tables and self.settings["include tables"]:
             table_content = self.format_unstructured_tables(tables)
 
-        # Combine text and tables
-        combined_text = text_content
-        if table_content:
-            combined_text += "\n\n" + table_content
-
-        last_updated = getattr(pdf_file, 'last_updated', None)
-        return pdf_file.name, last_updated, combined_text, tables
+        return file_name, datetime.datetime.now(), text_content, tables
 
     def extract_tables_with_unstructured(self, pdf_path: Union[str, BytesIO]) -> List[Table]:
         """Use Unstructured to extract tables from a PDF."""
@@ -203,17 +198,53 @@ class DocumentProcessor:
         text = re.sub(fr'[.\s]{{{nr_patterns},}}', '...', text)
         return text.strip()
 
-    def process_pdf(self, pdf_file: UploadedFileMimic) -> Tuple[List[str], List[Table]]:
-        """Process a PDF file and prepare chunks and raw tables."""
-        print(f"Processing PDF: {pdf_file.name}")
+    def combine_text_and_tables(self, tables: List[Table], texts: List[str], include_tables: bool = True) -> str:
+        """
+        Combines the extracted tables and text content into a single document.
 
-        # Extract text and tables
-        file_name, last_updated, combined_text, tables = self.process_pdf_text(pdf_file)
+        Args:
+            tables (List[Table]): A list of extracted tables from the PDF.
+            texts (List[str]): A list of extracted text content from the PDF.
+            include_tables (bool, optional): Whether to include tables in the combined document. Default is True.
 
-        # Create chunks from the combined text
-        chunks = self.create_chunks_from_text(combined_text, file_name, last_updated)
+        Returns:
+            str: The combined text and table content as a single document.
+        """
+        combined_content = "\n".join(texts)
+        if include_tables and tables:
+            for table in tables:
+                combined_content += f"\n\nTable:\n{table}"
+        return combined_content
 
-        print(f"Created {len(chunks)} chunks for vectorization")
+    def process_pdf(self, pdf_file: UploadedFileMimic, file_name: str) -> Tuple[List[str], List[Table]]:
+        """
+        Process a PDF file and prepare chunks and raw tables.
+
+        Args:
+            pdf_file (UploadedFileMimic): The PDF file to process.
+            file_name (str): The name of the PDF file.
+
+        Returns:
+            Tuple[List[str], List[Table]]: A tuple containing text chunks and extracted tables.
+        """
+        print(f"Processing PDF: {file_name}")
+
+        # Step 1: Extract text and tables
+        try:
+            file_name, last_updated, combined_text, tables = self.process_pdf_text(pdf_file, file_name)
+        except Exception as e:
+            print(f"Error processing PDF text: {e}")
+            return [], []
+
+        # Step 2: Create chunks from the combined text
+        try:
+            chunks = self.create_chunks_from_text(combined_text, file_name, last_updated)
+            print(f"Created {len(chunks)} chunks for vectorization")
+        except Exception as e:
+            print(f"Error creating chunks: {e}")
+            chunks = []
+
+        # Step 3: Return the processed chunks and tables
         return chunks, tables
 
     def process_multiple_pdfs(self, pdf_files: List[UploadedFileMimic]) -> Tuple[List[str], List[Table]]:
@@ -222,7 +253,7 @@ class DocumentProcessor:
         all_tables = []
 
         for pdf_file in pdf_files:
-            chunks, tables = self.process_pdf(pdf_file)
+            chunks, tables = self.process_pdf(pdf_file, pdf_file.name)
             all_chunks.extend(chunks)
             all_tables.extend(tables)
 

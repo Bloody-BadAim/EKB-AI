@@ -1,0 +1,1 @@
+The table compares the complexity of different neural network layer types, including Self-Attention, Recurrent, and Convolutional layers. It highlights the time and space complexities for each layer type in terms of number of neurons (n), input size (d), kernel size (k), and restriction ratio (r).
