@@ -139,7 +139,12 @@ def process_documents_and_vectorstore():
     single_file_path = r"srcOLD/pdf--faiss-databases/Test/(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2/pdfs"
 
     file_handler = FileHandler()
-    settings = file_handler.read_data(file_path="../settings.json")
+    ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    SETTINGS_PATH = os.path.join(ROOT_DIR, "settings.json")
+
+
+    settings = file_handler.read_data(file_path=SETTINGS_PATH)
+
 
     if toggle == 0:
         files = get_files_from_directory(files_directory_path)
