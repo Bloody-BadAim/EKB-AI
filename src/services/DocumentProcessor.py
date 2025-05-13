@@ -9,6 +9,8 @@ from typing import List, Union
 from io import BytesIO
 import argostranslate.package
 import argostranslate.translate
+import base64
+from IPython.display import Image, display
 
 from io import BytesIO
 from concurrent.futures import ProcessPoolExecutor
@@ -38,7 +40,7 @@ class DocumentProcessor:
             "nr of workers": 1,
             "include TOC": False,
             "include tables": True,
-            "include images": False,  # Zet afbeeldingen op False
+            "include images": True,
         }
         if settings is not None:
             self.settings = {**self.default_settings, **settings}
@@ -259,6 +261,42 @@ class DocumentProcessor:
 
         return all_chunks, all_tables
 
+    @staticmethod
+    def process_images_with_context(chunks, context=2):
+        """
+        Verwerkt afbeeldingen uit chunks en toont ze samen met hun context.
+
+        Args:
+            chunks (list): De lijst van chunks die afbeeldingen en andere elementen bevatten.
+            context (int): Het aantal contextuele elementen dat vóór en na de afbeelding wordt getoond.
+        """
+        for chunk_idx, chunk in enumerate(chunks):
+            orig_elements = getattr(chunk.metadata, "orig_elements", [])
+            for orig_idx, el in enumerate(orig_elements):
+                if isinstance(el, DocImage):
+                    print(f"\n--- Image at chunk {chunk_idx}, orig_element {orig_idx} ---")
+
+                    # Toon context vóór de afbeelding
+                    print("\nContext BEFORE:")
+                    for i in range(max(0, orig_idx - context), orig_idx):
+                        context_el = orig_elements[i]
+                        print(f"[{i}] {context_el.__class__.__name__}: {getattr(context_el, 'text', '').strip()}")
+
+                    # Decodeer en toon de afbeelding
+                    b64 = el.metadata.get("image_base64", "")
+                    if b64.startswith("data:image"):
+                        b64 = b64.split(",")[1]
+                    try:
+                        display(Image(data=base64.b64decode(b64)))
+                    except Exception as e:
+                        print("❌ Error displaying image:", e)
+
+                    # Toon context na de afbeelding
+                    print("\nContext AFTER:")
+                    for i in range(orig_idx + 1, min(len(orig_elements), orig_idx + context + 1)):
+                        context_el = orig_elements[i]
+                        print(f"[{i}] {context_el.__class__.__name__}: {getattr(context_el, 'text', '').strip()}")
+
 
 # Example usage
 processor = DocumentProcessor()
@@ -267,6 +305,6 @@ extracted_images = processor.extract_images_with_pdfplumber(pdf_file)
 
 if extracted_images:
     for i, image in enumerate(extracted_images):
-        image.save(f"extracted_image_{i + 1}.png")  # Save images to disk
+        image.save(f"extracted_image_{i + 1}.png")
 else:
     print("No images extracted.")

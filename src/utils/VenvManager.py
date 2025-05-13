@@ -9,7 +9,7 @@ class VenvManager:
     @classmethod
     def activate_venv(cls):
         project_root = Path(__file__).resolve().parent.parent.parent
-        venv_python = project_root / "src" / cls.VENV_NAME / "Scripts" / "python.exe"
+        venv_python = project_root / cls.VENV_NAME / "Scripts" / "python.exe"
 
         if not venv_python.exists():
             print(f"Error: Virtual environment not found at {venv_python}")

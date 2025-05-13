@@ -110,7 +110,7 @@ def process_all_pdfs_in_directory():
     data_directory = PROJECT_ROOT / "Data"
 
     file_handler = FileHandler()
-    settings = file_handler.read_data(file_path="./settings.json")
+    settings = file_handler.read_data(file_path=str(PROJECT_ROOT / "src" /"settings.json"))
 
     pdf_files = get_pdf_files_from_directory(data_directory)
     for pdf_file in pdf_files:
@@ -118,7 +118,11 @@ def process_all_pdfs_in_directory():
         tables, texts = extract_pdf_information(pdf_file, settings)
         combined = combine_extracted_data(settings, tables, texts)
         combined_translated = translate_text_to_english(settings, combined)
-        create_chunks_from_text(settings, combined_translated, pdf_file)
+        chunks = create_chunks_from_text(settings, combined_translated, pdf_file)
+
+        # Verwerk afbeeldingen met context
+        print("\nProcessing images with context...")
+        DocumentProcessor.process_images_with_context(chunks, context=2)
 
 
 if __name__ == "__main__":
