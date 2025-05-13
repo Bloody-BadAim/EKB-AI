@@ -4,19 +4,30 @@ import re
 import datetime
 import pdfplumber
 import pandas as pd
+from PIL import Image
+from typing import List, Union
+from io import BytesIO
 import argostranslate.package
 import argostranslate.translate
-import camelot
 
 from io import BytesIO
 from concurrent.futures import ProcessPoolExecutor
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from typing import List, Dict, Tuple, Optional, Union
+
+try:
+    from unstructured.documents.elements import Table
+    print("Table is correct geïmporteerd!")
+except ModuleNotFoundError as e:
+    print(f"Fout bij importeren van Table: {e}")
+
+
+from unstructured.partition.pdf import partition_pdf
 from src.data_access.UploadedFileMimic import UploadedFileMimic
 
 
 class DocumentProcessor:
-    """Processes PDFs, extracts text, and handles tables."""
+    """Processes PDFs, extracts text, tables, and images."""
 
     def __init__(self, settings=None):
         self.default_settings = {
@@ -26,9 +37,9 @@ class DocumentProcessor:
             "chunk overlap %": 20,
             "nr of workers": 1,
             "include TOC": False,
-            "include tables": True,  # Instelling om tabellen te includeren
+            "include tables": True,
+            "include images": False,  # Zet afbeeldingen op False
         }
-        # Als er aangepaste instellingen zijn, werk de standaardinstellingen bij
         if settings is not None:
             self.settings = {**self.default_settings, **settings}
         else:
@@ -56,34 +67,109 @@ class DocumentProcessor:
 
         return argostranslate.translate.translate(text, "nl", "en")
 
-    def extract_tables_with_camelot(self, pdf_path: str) -> List[pd.DataFrame]:
-        """Use Camelot to extract tables from a PDF."""
-        tables = camelot.read_pdf(pdf_path, pages='all')
-        return [table.df for table in tables]
+    def process_pdf_text(self, pdf_file: BytesIO, file_name: str) -> Tuple[str, datetime.datetime, str, List[Table]]:
+        """Process a PDF file and extract text and tables using Unstructured."""
+        print(f"Processing PDF: {file_name}")
+        with pdf_file as pdf_stream:
+            # Extract text
+            texts = self.extract_text_with_pdfplumber(pdf_stream)
 
-    def extract_information_parallel(self, pdf_path: Union[str, BytesIO], max_pages: Optional[int] = None) -> Tuple[
-        List[pd.DataFrame], List[Tuple[int, str]]]:
-        """Extract text and tables from a PDF in parallel."""
-        all_tables = self.extract_tables_with_camelot(pdf_path)
-        all_texts = self.extract_text_with_pdfplumber(pdf_path, max_pages)
-        return all_tables, all_texts
+            # Reset stream position
+            pdf_stream.seek(0)
+
+            # Extract tables only if the setting is enabled
+            tables = []
+            if self.settings["include tables"]:
+                tables = self.extract_tables_with_unstructured(pdf_stream)
+
+        # Process text content
+        text_content = "\n".join([text[1] for text in texts])
+
+        # Process table content
+        table_content = ""
+        if tables and self.settings["include tables"]:
+            table_content = self.format_unstructured_tables(tables)
+
+        return file_name, datetime.datetime.now(), text_content, tables
+
+    def extract_tables_with_unstructured(self, pdf_path: Union[str, BytesIO]) -> List[Table]:
+        """Use Unstructured to extract tables from a PDF."""
+        try:
+            if isinstance(pdf_path, BytesIO):
+                chunks = partition_pdf(
+                    file=pdf_path,
+                    extract_images=self.settings["include images"],
+                    infer_table_structure=True,
+                    strategy="hi_res",
+                )
+            else:
+                chunks = partition_pdf(
+                    filename=pdf_path,
+                    extract_images=self.settings["include images"],
+                    infer_table_structure=True,
+                    strategy="hi_res",
+                )
+
+            # Extract only table elements
+            tables = [chunk for chunk in chunks if isinstance(chunk, Table)]
+            print(f"Extracted {len(tables)} tables from PDF")
+            return tables
+        except Exception as e:
+            print(f"Error extracting tables with Unstructured: {e}")
+            return []
+
+    def format_unstructured_tables(self, tables: List[Table]) -> str:
+        """Format Unstructured tables for inclusion in the document."""
+        formatted_tables = []
+
+        for i, table in enumerate(tables):
+            # Convert the table to a string representation
+            try:
+                # Get table metadata
+                table_number = i + 1
+                table_page = getattr(table, 'metadata', {}).get('page_number', 'Unknown')
+
+                # Format table header
+                table_header = f"Table {table_number} (Page {table_page}):"
+
+                # Get table content
+                table_content = str(table)
+
+                # Add to formatted tables
+                formatted_tables.append(f"{table_header}\n{table_content}")
+            except Exception as e:
+                print(f"Error formatting table {i}: {e}")
+                continue
+
+        return "\n\n".join(formatted_tables)
 
     def extract_text_with_pdfplumber(self, pdf_path: Union[str, BytesIO], max_pages: Optional[int] = None) -> List[
         Tuple[int, str]]:
         """Extract text from a PDF using pdfplumber."""
-        with pdfplumber.open(pdf_path) as pdf:
-            total_pages = len(pdf.pages)
-
-        if max_pages is None or max_pages > total_pages:
-            max_pages = total_pages
-
         all_texts = []
-        for page_number in range(max_pages):
-            page = pdf.pages[page_number]
-            text = page.extract_text()
-            all_texts.append((page_number + 1, text))
+        try:
+            with pdfplumber.open(pdf_path) as pdf:
+                total_pages = len(pdf.pages)
+
+                if max_pages is None or max_pages > total_pages:
+                    max_pages = total_pages
+
+                for page_number in range(max_pages):
+                    page = pdf.pages[page_number]
+                    text = page.extract_text() or ""
+                    all_texts.append((page_number + 1, text))
+        except Exception as e:
+            print(f"Error extracting text with pdfplumber: {e}")
 
         return all_texts
+
+    def extract_images_with_pdfplumber(self, pdf_path: Union[str, BytesIO], output_format: str = "PNG") -> List:
+        """Temporarily disabled image extraction."""
+        return []
+
+    def process_pdf_images(self, pdf_file: UploadedFileMimic, output_format: str = "PNG") -> List:
+        """Temporarily disabled image processing."""
+        pass
 
     def create_chunks_from_text(self, text: str, file_name: str, last_updated: datetime.datetime) -> List[str]:
         """Split text into chunks for vectorization."""
@@ -104,40 +190,6 @@ class DocumentProcessor:
 
         return updated_chunks
 
-    def process_pdf_text(self, pdf_file: UploadedFileMimic) -> Tuple[str, datetime.datetime, str]:
-        """Process a PDF file and extract text and tables."""
-        with io.BytesIO(pdf_file.read()) as pdf_stream:
-            tables = self.extract_tables_with_camelot(pdf_stream)
-            texts = self.extract_text_with_pdfplumber(pdf_stream)
-
-        combined_text = "\n".join([text[1] for text in texts])
-        last_updated = getattr(pdf_file, 'last_updated', None)
-        return pdf_file.name, last_updated, combined_text
-
-    def is_valid_table(self, df: pd.DataFrame) -> bool:
-        """Check if a table is valid."""
-        df = df.apply(lambda col: col.map(lambda x: self.remove_patterns(str(x)) if pd.notna(x) else x))
-        df.columns = df.columns.map(lambda x: None if x == '' or pd.isna(x) else x)
-        df = df.apply(lambda x: x.map(lambda cell: None if cell == '' else cell))
-        if df.empty:
-            return False
-
-        total_cells = df.size
-        threshold_value = total_cells * (100 - self.settings["invalid table threshold % filled"]) / 100
-
-        column_names_invalid = df.columns.to_series().map(lambda x: x is None or pd.isna(x) or str(x).strip() == '')
-        if column_names_invalid.sum() >= len(df.columns) * (
-                100 - self.settings["invalid table threshold % filled"]) / 100:
-            return False
-
-        is_invalid = lambda x: x is None or pd.isna(x) or str(x).strip() == ''
-
-        values_invalid = df.apply(lambda col: col.apply(is_invalid))
-        if values_invalid.sum().sum() >= threshold_value:
-            return False
-
-        return True
-
     def remove_patterns(self, text: str, nr_patterns: int = 4) -> str:
         """Remove unnecessary patterns from text."""
         if not text:
@@ -145,3 +197,76 @@ class DocumentProcessor:
         text = re.sub(r'\(cid:\d+\)', '', text)
         text = re.sub(fr'[.\s]{{{nr_patterns},}}', '...', text)
         return text.strip()
+
+    def combine_text_and_tables(self, tables: List[Table], texts: List[str], include_tables: bool = True) -> str:
+        """
+        Combines the extracted tables and text content into a single document.
+
+        Args:
+            tables (List[Table]): A list of extracted tables from the PDF.
+            texts (List[str]): A list of extracted text content from the PDF.
+            include_tables (bool, optional): Whether to include tables in the combined document. Default is True.
+
+        Returns:
+            str: The combined text and table content as a single document.
+        """
+        combined_content = "\n".join(texts)
+        if include_tables and tables:
+            for table in tables:
+                combined_content += f"\n\nTable:\n{table}"
+        return combined_content
+
+    def process_pdf(self, pdf_file: UploadedFileMimic, file_name: str) -> Tuple[List[str], List[Table]]:
+        """
+        Process a PDF file and prepare chunks and raw tables.
+
+        Args:
+            pdf_file (UploadedFileMimic): The PDF file to process.
+            file_name (str): The name of the PDF file.
+
+        Returns:
+            Tuple[List[str], List[Table]]: A tuple containing text chunks and extracted tables.
+        """
+        print(f"Processing PDF: {file_name}")
+
+        # Step 1: Extract text and tables
+        try:
+            file_name, last_updated, combined_text, tables = self.process_pdf_text(pdf_file, file_name)
+        except Exception as e:
+            print(f"Error processing PDF text: {e}")
+            return [], []
+
+        # Step 2: Create chunks from the combined text
+        try:
+            chunks = self.create_chunks_from_text(combined_text, file_name, last_updated)
+            print(f"Created {len(chunks)} chunks for vectorization")
+        except Exception as e:
+            print(f"Error creating chunks: {e}")
+            chunks = []
+
+        # Step 3: Return the processed chunks and tables
+        return chunks, tables
+
+    def process_multiple_pdfs(self, pdf_files: List[UploadedFileMimic]) -> Tuple[List[str], List[Table]]:
+        """Process multiple PDF files and return combined chunks and tables."""
+        all_chunks = []
+        all_tables = []
+
+        for pdf_file in pdf_files:
+            chunks, tables = self.process_pdf(pdf_file, pdf_file.name)
+            all_chunks.extend(chunks)
+            all_tables.extend(tables)
+
+        return all_chunks, all_tables
+
+
+# Example usage
+processor = DocumentProcessor()
+pdf_file = UploadedFileMimic(name="example.pdf", content=b"...")  # Replace with actual file content
+extracted_images = processor.extract_images_with_pdfplumber(pdf_file)
+
+if extracted_images:
+    for i, image in enumerate(extracted_images):
+        image.save(f"extracted_image_{i + 1}.png")  # Save images to disk
+else:
+    print("No images extracted.")

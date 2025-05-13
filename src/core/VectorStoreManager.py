@@ -262,7 +262,7 @@ class VectorStoreManager:
         with ProcessPoolExecutor(max_workers=self.settings["nr of workers"]) as executor:
             future_to_pdf = {
                 executor.submit(
-                    self.document_processor.process_pdf_text, pdf
+                    self.document_processor.process_pdf, pdf
                 ): pdf for pdf in pdf_docs
             }
             pdf_texts = {}
