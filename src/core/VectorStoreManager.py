@@ -255,73 +255,109 @@ class VectorStoreManager:
                                      embeddings_model_instance: Optional[HuggingFaceEmbeddings] = None,
                                      save_as: Optional[str] = None, department_to_save: Optional[str] = None,
                                      nr_file_processing: List[int] = [1], total_files: int = 1) -> Optional[FAISS]:
-        """Create a vector store from documents."""
+        """Create a vector store from documents, including separate table embeddings."""
         if embeddings_model_instance is None:
             raise ValueError("Embeddings model instance must be provided.")
-        all_chunks = []
+
+        all_text_chunks = []
+        all_tables = []
+
         with ProcessPoolExecutor(max_workers=self.settings["nr of workers"]) as executor:
             future_to_pdf = {
                 executor.submit(
                     self.document_processor.process_pdf, pdf
                 ): pdf for pdf in pdf_docs
             }
-            pdf_texts = {}
+
             for future in tqdm(as_completed(future_to_pdf), total=len(pdf_docs), desc="Processing PDFs"):
                 pdf = future_to_pdf[future]
                 try:
-                    pdf_name, last_updated, text = future.result()
-                    text = self.document_processor.translate_nl_to_en(text)
-                    pdf_texts[pdf_name] = text
+                    # Modified to capture tables separately
+                    result = future.result()
+                    pdf_name = result["name"]
+                    last_updated = result.get("last_updated")
+                    text = result.get("text", "")
+                    tables = result.get("tables", [])
+
+                    # Translate text if needed
+                    if text:
+                        text = self.document_processor.translate_nl_to_en(text)
+                        # Create chunks from text
+                        text_chunks = self.document_processor.create_chunks_from_text(text, pdf_name, last_updated)
+                        all_text_chunks.extend(text_chunks)
+
+                    # Add tables to collection
+                    all_tables.extend(tables)
+
                 except Exception as exc:
                     print(f"PDF {pdf.name} generated an exception: {exc}")
+
+        # Clear memory
         del future_to_pdf
         cuda.empty_cache()
-        with ThreadPoolExecutor(max_workers=self.settings["nr of workers"]) as executor:
-            future_to_pdf_name = {
-                executor.submit(
-                    self.document_processor.create_chunks_from_text, text, pdf_name, last_updated=last_updated
-                ): pdf_name for pdf_name, text in pdf_texts.items()
-            }
-            for future in tqdm(as_completed(future_to_pdf_name), total=len(pdf_texts), desc="Creating Chunks"):
-                pdf_name = future_to_pdf_name[future]
-                try:
-                    chunks = future.result()
-                    all_chunks.extend(chunks)
-                except Exception as exc:
-                    print(f"Error creating chunks for {pdf_name}: {exc}")
-        del pdf_texts, future_to_pdf_name
-        cuda.empty_cache()
-        vectorstores = []
-        with ThreadPoolExecutor(max_workers=self.settings["nr of workers"]) as executor:
-            chunk_batches = [all_chunks[i:i + 100] for i in range(0, len(all_chunks), 100)]
-            future_to_batch = {
-                executor.submit(self.create_vectorstore_from_chunks, batch, embeddings_model_instance): batch for batch
-                in chunk_batches
-            }
-            for future in tqdm(as_completed(future_to_batch), total=len(chunk_batches), desc="Creating Vectorstore"):
-                try:
-                    vectorstore = future.result()
-                    if vectorstore:
-                        vectorstores.append(vectorstore)
-                except Exception as exc:
-                    print(f"Error creating vectorstore from batch: {exc}")
-        del all_chunks, future_to_batch
-        cuda.empty_cache()
+
+        # Create vectorstores for text chunks
+        text_vectorstores = []
+        if all_text_chunks:
+            with ThreadPoolExecutor(max_workers=self.settings["nr of workers"]) as executor:
+                chunk_batches = [all_text_chunks[i:i + 100] for i in range(0, len(all_text_chunks), 100)]
+                future_to_batch = {
+                    executor.submit(self.create_vectorstore_from_chunks, batch, embeddings_model_instance): batch
+                    for batch in chunk_batches
+                }
+                for future in tqdm(as_completed(future_to_batch), total=len(chunk_batches),
+                                   desc="Creating Text Vectorstore"):
+                    try:
+                        vectorstore = future.result()
+                        if vectorstore:
+                            text_vectorstores.append(vectorstore)
+                    except Exception as exc:
+                        print(f"Error creating text vectorstore from batch: {exc}")
+
+        # Process and embed tables
+        table_vectorstore = None
+        if all_tables:
+            table_vectorstore = self.process_and_embed_tables(all_tables, embeddings_model_instance)
+
+        # Combine all vectorstores
         final_vectorstore = None
-        if vectorstores:
-            final_vectorstore = vectorstores[0]
-            for vs in vectorstores[1:]:
+
+        # First combine text vectorstores
+        if text_vectorstores:
+            final_vectorstore = text_vectorstores[0]
+            for vs in text_vectorstores[1:]:
                 final_vectorstore.merge_from(vs)
-            if isinstance(previous_vectorstore, FAISS):
-                if final_vectorstore:
-                    final_vectorstore.merge_from(previous_vectorstore)
-                else:
-                    final_vectorstore = previous_vectorstore
+
+        # Add table vectorstore if it exists
+        if table_vectorstore:
+            if final_vectorstore:
+                final_vectorstore.merge_from(table_vectorstore)
+            else:
+                final_vectorstore = table_vectorstore
+
+        # Add previous vectorstore if it exists
+        if isinstance(previous_vectorstore, FAISS) and final_vectorstore:
+            final_vectorstore.merge_from(previous_vectorstore)
+        elif isinstance(previous_vectorstore, FAISS):
+            final_vectorstore = previous_vectorstore
+
+        # Update processing counter and handle results
+        if final_vectorstore:
             nr_file_processing[0] += 1
-            self.handle_results(final_vectorstore, previous_vectorstore, pdf_docs, nr_file_processing[0], total_files,
-                                department_to_save, save_as)
-        del vectorstores
+            self.handle_results(
+                final_vectorstore,
+                previous_vectorstore,
+                pdf_docs,
+                nr_file_processing[0],
+                total_files,
+                department_to_save,
+                save_as
+            )
+
+        # Clean up
+        del text_vectorstores
         cuda.empty_cache()
+
         return final_vectorstore
 
     def create_vectorstore_from_chunks(self, text_chunks: List[str],
@@ -392,3 +428,32 @@ class VectorStoreManager:
         sanitized_embeddingsname = embeddingsname.replace("/", "SLASH")
         save_as_with_embeddingsname = f"{string}___{sanitized_embeddingsname}"
         return save_as_with_embeddingsname
+
+    def process_and_embed_tables(self, tables: List[str], embeddings_model_instance):
+        """Process tables and create embeddings for them."""
+        if not tables:
+            print("No tables found to embed")
+            return None
+
+        # Format tables for embedding
+        table_chunks = []
+        for i, table in enumerate(tables):
+            # Create a descriptive header for the table
+            table_header = f"Table {i + 1}"
+
+            # Combine header and table content
+            table_chunk = f"{table_header}\n{table}"
+            table_chunks.append(table_chunk)
+
+        print(f"Creating embeddings for {len(table_chunks)} tables...")
+
+        # Create vector store from table chunks
+        try:
+            table_vectorstore = FAISS.from_texts(
+                texts=table_chunks,
+                embedding=embeddings_model_instance
+            )
+            return table_vectorstore
+        except Exception as e:
+            print(f"Error creating table embeddings: {e}")
+            return None

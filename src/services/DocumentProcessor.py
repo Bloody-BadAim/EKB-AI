@@ -42,6 +42,7 @@ class DocumentProcessor:
             "include tables": True,
             "include images": True,
         }
+        # If custom settings are provided, update the default settings
         if settings is not None:
             self.settings = {**self.default_settings, **settings}
         else:
@@ -69,7 +70,7 @@ class DocumentProcessor:
 
         return argostranslate.translate.translate(text, "nl", "en")
 
-    def process_pdf_text(self, pdf_file: BytesIO, file_name: str) -> Tuple[str, datetime.datetime, str, List[Table]]:
+    def process_pdf_text(self, pdf_file: UploadedFileMimic) -> Tuple[str, datetime.datetime]:
         """Process a PDF file and extract text and tables using Unstructured."""
         print(f"Processing PDF: {file_name}")
         with pdf_file as pdf_stream:
@@ -79,46 +80,101 @@ class DocumentProcessor:
             # Reset stream position
             pdf_stream.seek(0)
 
-            # Extract tables only if the setting is enabled
-            tables = []
-            if self.settings["include tables"]:
-                tables = self.extract_tables_with_unstructured(pdf_stream)
-
         # Process text content
         text_content = "\n".join([text[1] for text in texts])
 
-        # Process table content
-        table_content = ""
-        if tables and self.settings["include tables"]:
-            table_content = self.format_unstructured_tables(tables)
 
-        return file_name, datetime.datetime.now(), text_content, tables
+        last_updated = getattr(pdf_file, 'last_updated', None)
+        return pdf_file.name, last_updated
 
-    def extract_tables_with_unstructured(self, pdf_path: Union[str, BytesIO]) -> List[Table]:
-        """Use Unstructured to extract tables from a PDF."""
+    def extract_chunks_with_unstructured(self, pdf_path: Union[str, BytesIO]):
+        """Extract chunks from a PDF using Unstructured with advanced chunking strategy."""
+        kwargs = {
+            "chunking_strategy": "by_title",
+            "extract_images": self.settings["include images"],
+            "infer_table_structure": True,
+            "strategy": "hi_res",
+            "extract_image_block_types": ["Image"],
+            "extract_image_block_to_payload": True,
+            "max_characters": 10000,
+            "combine_text_under_n_chars": 2000,
+            "new_after_n_chars": 6000,
+        }
+
+        if isinstance(pdf_path, BytesIO):
+            chunks = partition_pdf(file=pdf_path, **kwargs)
+        else:
+            chunks = partition_pdf(filename=pdf_path, **kwargs)
+
+        return chunks
+
+    def extract_tables_with_unstructured(self, chunks) -> List[str]:
+        """Use Unstructured to extract tables from nested CompositeElements."""
         try:
-            if isinstance(pdf_path, BytesIO):
-                chunks = partition_pdf(
-                    file=pdf_path,
-                    extract_images=self.settings["include images"],
-                    infer_table_structure=True,
-                    strategy="hi_res",
-                )
-            else:
-                chunks = partition_pdf(
-                    filename=pdf_path,
-                    extract_images=self.settings["include images"],
-                    infer_table_structure=True,
-                    strategy="hi_res",
-                )
+            tables = []
 
-            # Extract only table elements
-            tables = [chunk for chunk in chunks if isinstance(chunk, Table)]
-            print(f"Extracted {len(tables)} tables from PDF")
+            for chunk in chunks:
+                # If the chunk itself is a Table
+                if isinstance(chunk, Table):
+                    html = getattr(chunk.metadata, "text_as_html", None)
+                    if html:
+                        tables.append(html)
+
+                # If it's a CompositeElement, inspect its elements
+                elif isinstance(chunk, CompositeElement):
+                    for sub_element in getattr(chunk.metadata, "orig_elements", []):
+                        if isinstance(sub_element, Table):
+                            html = getattr(sub_element.metadata, "text_as_html", None)
+                            if html:
+                                tables.append(html)
+
+            print(f"Extracted {len(tables)} tables as HTML from PDF")
             return tables
+
         except Exception as e:
             print(f"Error extracting tables with Unstructured: {e}")
             return []
+
+    def separate_chunks(self ,chunks):
+        """
+        Separate chunks into texts, tables, and images with captions, even when using chunking.
+        """
+        texts, tables, images = [], [], []
+
+        for el in chunks:
+            elements = []
+            if isinstance(el, CompositeElement):
+                elements = getattr(el.metadata, "orig_elements", [])
+            else:
+                elements = [el]
+
+            for sub_el in elements:
+                if isinstance(sub_el, NarrativeText):
+                    texts.append(sub_el)
+                elif isinstance(sub_el, Table):
+                    tables.append(sub_el)
+                elif isinstance(sub_el, Image):
+                    images.append(sub_el)
+
+        return texts, tables, images
+
+    def extract_images_with_unstructured(self, chunks) -> List[str]:
+        """Extract images using Unstructured."""
+        images = []
+        try:
+            for chunk in chunks:
+                if isinstance(chunk, Image):
+                    # Safely access metadata
+                    metadata = getattr(chunk, 'metadata', {})
+                    page_number = metadata.get('page_number', 'Unknown')
+                    src = metadata.get('src', 'Unknown')
+
+                    # Format image data
+                    image_path = f"Image (Page {page_number}): {src}"
+                    images.append(image_path)
+        except Exception as e:
+            print(f"Error extracting images: {e}")
+        return images
 
     def format_unstructured_tables(self, tables: List[Table]) -> str:
         """Format Unstructured tables for inclusion in the document."""
@@ -134,8 +190,14 @@ class DocumentProcessor:
                 # Format table header
                 table_header = f"Table {table_number} (Page {table_page}):"
 
-                # Get table content
-                table_content = str(table)
+                # Get table content (assuming you have rows to iterate over)
+                table_content = "<table border='1'>"
+                for row in table.rows:
+                    table_content += "<tr>"
+                    for cell in row:
+                        table_content += f"<td>{cell}</td>"
+                    table_content += "</tr>"
+                table_content += "</table>"
 
                 # Add to formatted tables
                 formatted_tables.append(f"{table_header}\n{table_content}")
@@ -144,6 +206,11 @@ class DocumentProcessor:
                 continue
 
         return "\n\n".join(formatted_tables)
+
+    def format_image(self, image: Image) -> str:
+        """Format extracted image data (return image path or URL)."""
+        image_path = f"Image (Page {image.metadata.get('page_number', '?')}): {image.metadata.get('src', 'Unknown')}"
+        return image_path
 
     def extract_text_with_pdfplumber(self, pdf_path: Union[str, BytesIO], max_pages: Optional[int] = None) -> List[
         Tuple[int, str]]:
@@ -200,111 +267,38 @@ class DocumentProcessor:
         text = re.sub(fr'[.\s]{{{nr_patterns},}}', '...', text)
         return text.strip()
 
-    def combine_text_and_tables(self, tables: List[Table], texts: List[str], include_tables: bool = True) -> str:
-        """
-        Combines the extracted tables and text content into a single document.
-
-        Args:
-            tables (List[Table]): A list of extracted tables from the PDF.
-            texts (List[str]): A list of extracted text content from the PDF.
-            include_tables (bool, optional): Whether to include tables in the combined document. Default is True.
-
-        Returns:
-            str: The combined text and table content as a single document.
-        """
-        combined_content = "\n".join(texts)
-        if include_tables and tables:
-            for table in tables:
-                combined_content += f"\n\nTable:\n{table}"
-        return combined_content
-
-    def process_pdf(self, pdf_file: UploadedFileMimic, file_name: str) -> Tuple[List[str], List[Table]]:
-        """
-        Process a PDF file and prepare chunks and raw tables.
-
-        Args:
-            pdf_file (UploadedFileMimic): The PDF file to process.
-            file_name (str): The name of the PDF file.
-
-        Returns:
-            Tuple[List[str], List[Table]]: A tuple containing text chunks and extracted tables.
-        """
-        print(f"Processing PDF: {file_name}")
-
-        # Step 1: Extract text and tables
+    def process_pdf(self, pdf_file: UploadedFileMimic) -> Dict[str, Any]:
+        """Process PDF and extract text and tables."""
         try:
-            file_name, last_updated, combined_text, tables = self.process_pdf_text(pdf_file, file_name)
+            with io.BytesIO(pdf_file.read()) as pdf_stream:
+                # Extract text and tables
+                chunks = self.extract_chunks_with_unstructured(pdf_stream)
+
+                # Reset stream position for further processing
+                pdf_stream.seek(0)
+
+                # Extract text with pdfplumber
+                texts = self.extract_text_with_pdfplumber(pdf_stream)
+                text_content = "\n".join([text[1] for text in texts])
+
+                # Extract tables from chunks
+                tables = self.extract_tables_with_unstructured(chunks)
+
+                # Get metadata
+                last_updated = getattr(pdf_file, 'last_updated', None)
+
+                return {
+                    "name": pdf_file.name,
+                    "last_updated": last_updated,
+                    "text": text_content,
+                    "tables": tables
+                }
         except Exception as e:
-            print(f"Error processing PDF text: {e}")
-            return [], []
+            print(f"Error processing PDF {pdf_file.name}: {e}")
+            return {"name": pdf_file.name, "text": "", "tables": []}
 
-        # Step 2: Create chunks from the combined text
-        try:
-            chunks = self.create_chunks_from_text(combined_text, file_name, last_updated)
-            print(f"Created {len(chunks)} chunks for vectorization")
-        except Exception as e:
-            print(f"Error creating chunks: {e}")
-            chunks = []
-
-        # Step 3: Return the processed chunks and tables
-        return chunks, tables
-
-    def process_multiple_pdfs(self, pdf_files: List[UploadedFileMimic]) -> Tuple[List[str], List[Table]]:
-        """Process multiple PDF files and return combined chunks and tables."""
-        all_chunks = []
-        all_tables = []
-
-        for pdf_file in pdf_files:
-            chunks, tables = self.process_pdf(pdf_file, pdf_file.name)
-            all_chunks.extend(chunks)
-            all_tables.extend(tables)
-
-        return all_chunks, all_tables
-
-    @staticmethod
-    def process_images_with_context(chunks, context=2):
-        """
-        Verwerkt afbeeldingen uit chunks en toont ze samen met hun context.
-
-        Args:
-            chunks (list): De lijst van chunks die afbeeldingen en andere elementen bevatten.
-            context (int): Het aantal contextuele elementen dat vóór en na de afbeelding wordt getoond.
-        """
-        for chunk_idx, chunk in enumerate(chunks):
-            orig_elements = getattr(chunk.metadata, "orig_elements", [])
-            for orig_idx, el in enumerate(orig_elements):
-                if isinstance(el, DocImage):
-                    print(f"\n--- Image at chunk {chunk_idx}, orig_element {orig_idx} ---")
-
-                    # Toon context vóór de afbeelding
-                    print("\nContext BEFORE:")
-                    for i in range(max(0, orig_idx - context), orig_idx):
-                        context_el = orig_elements[i]
-                        print(f"[{i}] {context_el.__class__.__name__}: {getattr(context_el, 'text', '').strip()}")
-
-                    # Decodeer en toon de afbeelding
-                    b64 = el.metadata.get("image_base64", "")
-                    if b64.startswith("data:image"):
-                        b64 = b64.split(",")[1]
-                    try:
-                        display(Image(data=base64.b64decode(b64)))
-                    except Exception as e:
-                        print("❌ Error displaying image:", e)
-
-                    # Toon context na de afbeelding
-                    print("\nContext AFTER:")
-                    for i in range(orig_idx + 1, min(len(orig_elements), orig_idx + context + 1)):
-                        context_el = orig_elements[i]
-                        print(f"[{i}] {context_el.__class__.__name__}: {getattr(context_el, 'text', '').strip()}")
-
-
-# Example usage
-processor = DocumentProcessor()
-pdf_file = UploadedFileMimic(name="example.pdf", content=b"...")  # Replace with actual file content
-extracted_images = processor.extract_images_with_pdfplumber(pdf_file)
-
-if extracted_images:
-    for i, image in enumerate(extracted_images):
-        image.save(f"extracted_image_{i + 1}.png")
-else:
-    print("No images extracted.")
+    def process_multiple_pdfs(self, pdf_files: List[UploadedFileMimic]) -> List[Dict[str, Union[str, List[str]]]]:
+        """Process multiple PDFs concurrently."""
+        with ProcessPoolExecutor(max_workers=self.settings["nr of workers"]) as executor:
+            results = list(executor.map(self.process_pdf, pdf_files))
+        return results
