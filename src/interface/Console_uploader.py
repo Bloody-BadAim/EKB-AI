@@ -1,61 +1,35 @@
 import sys
 import os
 from pathlib import Path
-import subprocess  # <-- Add this
+from io import BytesIO
+import datetime
 
+# Voeg de projectroot toe aan sys.path
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
+sys.path.insert(0, PROJECT_ROOT)
 
 from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
-from io import BytesIO
-
-import os
-import datetime
-from io import BytesIO
-
-
 
 
 def get_home_directory():
-    """
-    Returns the home directory of the current user.
-
-    Returns:
-        str: The path to the home directory.
-    """
+    """Returns the home directory of the current user."""
     return os.path.expanduser("~")
 
 
-def get_files_from_directory(directory_path):
+def get_pdf_files_from_directory(directory_path):
     """
-    Retrieves documents from the specified directory.
+    Retrieves all PDF files from the specified directory.
 
     Args:
-        directory_path (str): The path of the directory to get documents from.
+        directory_path (str): The path of the directory to get PDF files from.
 
     Returns:
-        list: A list of documents found in the specified directory.
+        list: A list of paths to PDF files found in the specified directory.
     """
-    file_handler = FileHandler()
-    return file_handler.get_documents_from_directory(directory_path)
-
-
-def create_vector_store(files, settings, department):
-    """
-    Creates a new vector store using the provided files and settings.
-
-    Args:
-        files (list): A list of files to be included in the vector store.
-        settings (dict): The settings used to configure the vector store.
-        department (str, optional): The department for which the vector store is being created. Default is 'Test'.
-    """
-    vector_store_manager = VectorStoreManager(settings)
-    vector_store_manager.create_new_saved_vectorstore(
-        save_as='save_as',
-        files=files,
-        department=department,
-    )
+    return [os.path.join(directory_path, file) for file in os.listdir(directory_path) if file.endswith(".pdf")]
 
 
 def extract_pdf_information(pdf_path, settings):
@@ -67,12 +41,13 @@ def extract_pdf_information(pdf_path, settings):
         settings (dict): The settings used by the document processor.
 
     Returns:
-        tuple: A tuple containing tables, text content, and excluded table of contents.
+        tuple: A tuple containing tables and text content.
     """
     document_processor = DocumentProcessor(settings)
     with open(pdf_path, 'rb') as pdf_file:
+        print(f"Processing PDF: {pdf_file.name}")
         pdf_stream = BytesIO(pdf_file.read())
-        return document_processor.extract_information_parallel(pdf_stream, max_pages=None)
+        return document_processor.process_pdf(pdf_stream, file_name=os.path.basename(pdf_path))
 
 
 def combine_extracted_data(settings, tables, texts, include_tables=True):
@@ -83,7 +58,7 @@ def combine_extracted_data(settings, tables, texts, include_tables=True):
         settings (dict): The settings used by the document processor.
         tables (list): A list of extracted tables from the PDF.
         texts (list): A list of extracted text content from the PDF.
-        include_tables (bool, optional): to include tables in the combined document. Default is False.
+        include_tables (bool, optional): Whether to include tables in the combined document. Default is True.
 
     Returns:
         str: The combined text and table content as a single document.
@@ -120,39 +95,36 @@ def create_chunks_from_text(settings, combined_translated, single_file_path):
         list: A list of text chunks created from the translated document content.
     """
     document_processor = DocumentProcessor(settings)
-    return document_processor.create_chunks_from_text(combined_translated, file_name=single_file_path,
-                                                      last_updated=datetime.datetime.strptime("30-11-1996", "%d-%m-%Y"))
+    return document_processor.create_chunks_from_text(
+        combined_translated,
+        file_name=single_file_path,
+        last_updated=datetime.datetime.strptime("30-11-1996", "%d-%m-%Y")
+    )
 
 
-def process_documents_and_vectorstore():
+def process_all_pdfs_in_directory():
     """
-    Main logic to handle the toggle between creating a vector store or processing a document.
-
-    If toggle is 0, it creates a new vector store from documents in the Data folder.
-    If toggle is 1, it processes a specific PDF file, extracts information, translates, and creates text chunks.
+    Processes all PDF files in the Data directory.
     """
-    toggle = 1
-
-    home_dir = get_home_directory()
     PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-
     data_directory = PROJECT_ROOT / "Data"
 
-    files_directory_path = os.path.join(PROJECT_ROOT, "Data")
-    single_file_path = data_directory / "AttentionIsAllYouNeed.pdf"
-
     file_handler = FileHandler()
-    settings = file_handler.read_data(file_path="../settings.json")
+    settings = file_handler.read_data(file_path=str(PROJECT_ROOT / "src" /"settings.json"))
 
-    if toggle == 0:
-        files = get_files_from_directory(files_directory_path)
-        create_vector_store(files, settings,department='Test')
-    elif toggle == 1:
-        tables, texts = extract_pdf_information(str(single_file_path), settings) # ,excluded_table_of_contents
+    pdf_files = get_pdf_files_from_directory(data_directory)
+    for pdf_file in pdf_files:
+        print(f"Processing file: {pdf_file}")
+        tables, texts = extract_pdf_information(pdf_file, settings)
         combined = combine_extracted_data(settings, tables, texts)
         combined_translated = translate_text_to_english(settings, combined)
-        create_chunks_from_text(settings, combined_translated, str(single_file_path))
+        chunks = create_chunks_from_text(settings, combined_translated, pdf_file)
+
+        # Verwerk afbeeldingen met context
+        print("\nProcessing images with context...")
+        DocumentProcessor.process_images_with_context(chunks, context=2)
+
 
 if __name__ == "__main__":
     VenvManager.activate_venv()
-    process_documents_and_vectorstore()
+    process_all_pdfs_in_directory()
