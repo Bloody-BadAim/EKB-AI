@@ -8,6 +8,7 @@ import os
 import base64
 from io import BytesIO
 import torch
+import pdfplumber
 
 # Settings
 settings = {
@@ -22,7 +23,7 @@ manager = VectorStoreManager(settings=settings)
 clip_model = CLIPModel.from_pretrained(settings["embeddings name"])
 clip_processor = CLIPProcessor.from_pretrained(settings["embeddings name"])
 
-# Functie om afbeeldingen uit een PDF te extraheren
+# Functie om afbeeldingen uit een PDF te extraheren met Unstructured
 def extract_images_from_pdf(pdf_path):
     """
     Extract images from a PDF file using the Unstructured library.
@@ -36,6 +37,26 @@ def extract_images_from_pdf(pdf_path):
 
     images = [chunk for chunk in chunks if isinstance(chunk, DocImage)]
     print(f"Extracted {len(images)} images from PDF.")
+    return images
+
+# Functie om afbeeldingen uit een PDF te extraheren met pdfplumber
+def extract_images_with_pdfplumber(pdf_path):
+    """
+    Extract images from a PDF file using pdfplumber.
+    """
+    images = []
+    try:
+        with pdfplumber.open(pdf_path) as pdf:
+            for page_number, page in enumerate(pdf.pages):
+                if page.images:
+                    for img in page.images:
+                        print(f"Extracting image from page {page_number + 1}: {img}")
+                        x0, y0, x1, y1 = img["x0"], img["y0"], img["x1"], img["y1"]
+                        cropped_image = page.within_bbox((x0, y0, x1, y1)).to_image()
+                        images.append(cropped_image.original)
+        print(f"Extracted {len(images)} images from PDF using pdfplumber.")
+    except Exception as e:
+        print(f"Error extracting images with pdfplumber: {e}")
     return images
 
 # Functie om afbeelding naar Base64 te converteren
@@ -52,6 +73,11 @@ pdf_path = r"c:\gitlab\Semester 4\piipuurooyuu78\Data\AttentionIsAllYouNeed.pdf"
 
 # Extract afbeeldingen uit de PDF
 extracted_images = extract_images_from_pdf(pdf_path)
+
+# Als Unstructured geen afbeeldingen vindt, gebruik pdfplumber als fallback
+if not extracted_images:
+    print("No images extracted with Unstructured. Falling back to pdfplumber.")
+    extracted_images = extract_images_with_pdfplumber(pdf_path)
 
 # Embed images in vectorstore
 embeddings = []
@@ -77,7 +103,6 @@ for i, doc_image in enumerate(extracted_images):
 
     except Exception as e:
         print(f"Failed to process image {i}: {e}")
-
 
 # Controleer of embeddings zijn gemaakt
 if embeddings:

@@ -473,11 +473,14 @@ class VectorStoreManager:
 
         for i, image_bytes in enumerate(image_chunks):
             try:
-                # Decodeer de afbeelding van bytes naar een PIL Image
+                # Controleer of de bytes een geldige afbeelding vormen
                 image = PILImage.open(BytesIO(image_bytes)).convert("RGB")
+                print(f"Image {i} successfully loaded.")
 
                 # Genereer embedding met het model
                 image_embedding = embeddings_model_instance.embed_image(image)
+                print(f"Embedding for image {i} created successfully.")
+
                 embeddings.append(image_embedding)
                 metadatas.append({"image_index": i, "id": f"Image {i + 1}"})
             except Exception as e:
