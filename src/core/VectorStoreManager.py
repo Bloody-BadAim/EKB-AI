@@ -10,6 +10,10 @@ import re
 import gc
 import datetime
 import pickle
+from PIL import Image as PILImage
+from io import BytesIO
+import base64
+import numpy as np
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
@@ -456,4 +460,38 @@ class VectorStoreManager:
             return table_vectorstore
         except Exception as e:
             print(f"Error creating table embeddings: {e}")
+            return None
+
+    def process_and_embed_images(self, image_chunks: List[bytes], embeddings_model_instance):
+        """Process images (as bytes) and create embeddings for them."""
+        if not image_chunks:
+            print("No images found to embed.")
+            return None
+
+        embeddings = []
+        metadatas = []
+
+        for i, image_bytes in enumerate(image_chunks):
+            try:
+                # Decodeer de afbeelding van bytes naar een PIL Image
+                image = PILImage.open(BytesIO(image_bytes)).convert("RGB")
+
+                # Genereer embedding met het model
+                image_embedding = embeddings_model_instance.embed_image(image)
+                embeddings.append(image_embedding)
+                metadatas.append({"image_index": i, "id": f"Image {i + 1}"})
+            except Exception as e:
+                print(f"Failed to process image {i}: {e}")
+
+        if not embeddings:
+            print("No embeddings were created.")
+            return None
+
+        # Maak een vectorstore aan
+        try:
+            vectorstore = FAISS.from_embeddings(embeddings, metadatas)
+            print(f"Successfully created vector store for {len(embeddings)} images.")
+            return vectorstore
+        except Exception as e:
+            print(f"Error creating image vector store: {e}")
             return None

@@ -1,45 +1,102 @@
+from src.core.VectorStoreManager import VectorStoreManager
+from transformers import CLIPProcessor, CLIPModel
+from PIL import Image as PILImage
+from unstructured.partition.pdf import partition_pdf
+from unstructured.documents.elements import Image as DocImage
+from IPython.display import display
+import os
+import base64
+from io import BytesIO
+import torch
 
-# Initialize VectorStoreManager and embeddings model
-from src.core import VectorStoreManager
-
+# Settings
 settings = {
     "embeddings model files": "D:\\Datascience\\Chatbot\\Models\\embeddings_models",
     "database directory path": "D:\\Datascience\\Chatbot\\Code\\pdf--faiss-databases",
-    "embeddings name": "sentence-transformers/all-MiniLM-L6-v2",
+    "embeddings name": "openai/clip-vit-base-patch32",
     "nr of workers": 1,
 }
+
+# Initialiseer manager en CLIP-model
 manager = VectorStoreManager(settings=settings)
-embeddings_model_instance = HuggingFaceEmbeddings(model_name=settings["embeddings name"])
+clip_model = CLIPModel.from_pretrained(settings["embeddings name"])
+clip_processor = CLIPProcessor.from_pretrained(settings["embeddings name"])
 
-# Mock image data (base64 strings)
-sample_images = [
-    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA...",
-    "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAAAAAA..."
-]
+# Functie om afbeeldingen uit een PDF te extraheren
+def extract_images_from_pdf(pdf_path):
+    """
+    Extract images from a PDF file using the Unstructured library.
+    """
+    chunks = partition_pdf(
+        filename=pdf_path,
+        extract_images=True,
+        infer_table_structure=False,
+        strategy="hi_res",
+    )
 
-# Process and embed images
-image_chunks = [f"Image: {img.split(',')[1]}" for img in sample_images]  # Extract base64 part
-image_vectorstore = manager.create_vectorstore_from_chunks(image_chunks, embeddings_model_instance)
+    images = [chunk for chunk in chunks if isinstance(chunk, DocImage)]
+    print(f"Extracted {len(images)} images from PDF.")
+    return images
 
-# Test if embeddings were created
-if image_vectorstore is not None:
-    print("Image embedding works! Vector store created successfully.")
+# Functie om afbeelding naar Base64 te converteren
+def image_to_base64(image):
+    """
+    Convert a PIL Image to a Base64 string.
+    """
+    buffered = BytesIO()
+    image.save(buffered, format="PNG")
+    return base64.b64encode(buffered.getvalue()).decode("utf-8")
 
-    # Retrieve and display embeddings
-    for i in range(image_vectorstore.index.ntotal):
-        embedding = image_vectorstore.index.reconstruct(i)
-        print(f"Embedding for Image {i + 1}: {embedding}")
+# PDF-bestandspad
+pdf_path = r"c:\gitlab\Semester 4\piipuurooyuu78\Data\AttentionIsAllYouNeed.pdf"
+
+# Extract afbeeldingen uit de PDF
+extracted_images = extract_images_from_pdf(pdf_path)
+
+# Embed images in vectorstore
+embeddings = []
+metadata = []
+
+for i, doc_image in enumerate(extracted_images):
+    try:
+        if not hasattr(doc_image, "image") or doc_image.image is None:
+            print(f"Image {i} has no valid image data. Skipping.")
+            continue
+
+        image = doc_image.image.convert("RGB")
+        image_base64 = image_to_base64(image)
+
+        # Verwerk afbeelding met CLIP-processor
+        inputs = clip_processor(images=image, return_tensors="pt")
+
+        with torch.no_grad():
+            image_embedding = clip_model.get_image_features(**inputs).squeeze().numpy()
+
+        embeddings.append(image_embedding)
+        metadata.append({"image_index": i, "image_base64": image_base64, "id": f"Image {i + 1}"})
+
+    except Exception as e:
+        print(f"Failed to process image {i}: {e}")
+
+
+# Controleer of embeddings zijn gemaakt
+if embeddings:
+    # Maak een vectorstore aan
+    image_vectorstore = manager.create_vectorstore_from_chunks(embeddings, metadata)
+
+    # Vectorstore opslaan
+    save_path = r"C:\gitlab\Semester 4\piipuurooyuu78\Data\image_vectorstore"
+    image_vectorstore.save_local(save_path)
+    print(f"Image vector store saved at: {save_path}")
+
+    # Vectorstore opnieuw laden
+    loaded_vectorstore = manager.load_vector_db(save_path, embeddings_model=settings["embeddings name"])
+
+    # Decodeer en toon opgeslagen afbeeldingen
+    for i, doc in enumerate(loaded_vectorstore.docstore._dict.values()):
+        print(f"Content for Image {i + 1}:")
+        image_data = base64.b64decode(doc.metadata["image_base64"])
+        img = PILImage.open(BytesIO(image_data))
+        display(img)
 else:
-    print("Image embedding failed.")
-
-# Save the image vector store
-save_path = r"C:\Users\Micha\Documents\School\AI Minor\Project\piipuurooyuu78\Data\image_vectorstore"
-image_vectorstore.save_local(save_path)
-print(f"Image vector store saved at: {save_path}")
-
-# Load the vector store
-loaded_vectorstore = manager.load_vector_db(save_path, embeddings_model=settings["embeddings name"])
-
-# Retrieve and display image content
-for i, doc in enumerate(loaded_vectorstore.docstore._dict.values()):
-    print(f"Content for Image {i + 1}:\n{doc.page_content}\n")
+    print("No embeddings were created. Image embedding failed.")
