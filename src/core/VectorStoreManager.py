@@ -364,16 +364,15 @@ class VectorStoreManager:
 
         return final_vectorstore
 
-    def create_vectorstore_from_chunks(self, text_chunks: List[str],
-                                       embeddings_model_instance: HuggingFaceEmbeddings) -> Optional[FAISS]:
-        """Create a vector store from text chunks."""
+    def create_vectorstore_from_chunks(self, chunks: List[Document], embeddings_model_instance) -> Optional[FAISS]:
+        """Embed the given document chunks and return a FAISS vectorstore."""
         try:
-            print(f"Processing {len(text_chunks)} chunks...")
-            vectorstore = FAISS.from_texts(texts=text_chunks, embedding=embeddings_model_instance)
+            vectorstore = FAISS.from_documents(chunks, embedding=embeddings_model_instance)
             return vectorstore
         except Exception as e:
-            print(f"Error creating vectorstore: {e}")
+            print(f"Error creating vectorstore from chunks: {e}")
             return None
+
 
     def handle_results(self, vectorstore: FAISS, previous_vectorstore: Optional[FAISS],
                        pdf_docs: List[UploadedFileMimic], nr_file_processing: int, total_files: int,

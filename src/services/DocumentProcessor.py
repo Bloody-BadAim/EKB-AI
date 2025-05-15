@@ -1,5 +1,4 @@
 import io
-import os
 import re
 import datetime
 import pdfplumber
@@ -12,7 +11,9 @@ import argostranslate.package
 import argostranslate.translate
 import base64
 from IPython.display import Image, display
-from unstructured.documents.elements import Table
+from unstructured.documents.elements import Table, CompositeElement, NarrativeText
+from unstructured.documents.elements import Image as DocImage
+from IPython.display import display, Image as IPyImage
 
 from io import BytesIO
 from concurrent.futures import ProcessPoolExecutor
@@ -159,6 +160,52 @@ class DocumentProcessor:
             print(f"Error extracting text with pdfplumber: {e}")
 
         return all_texts
+
+    def extract_images(self, pdf_path: Union[str, BytesIO]) -> List[dict]:
+        images = []
+        try:
+            chunks = partition_pdf(
+                filename=pdf_path if isinstance(pdf_path, str) else None,
+                file=pdf_path if isinstance(pdf_path, BytesIO) else None,
+                extract_images=True,
+                infer_table_structure=False,
+                strategy="hi_res",
+            )
+            for chunk in chunks:
+                if isinstance(chunk, DocImage) and hasattr(chunk, "image") and chunk.image:
+                    # chunk.image is vaak een PIL Image, zet eventueel om naar bytes:
+                    pil_img = chunk.image
+                    buffered = BytesIO()
+                    pil_img.save(buffered, format="PNG")
+                    img_bytes = buffered.getvalue()
+
+                    images.append({
+                        "image_data": img_bytes,  # bytes ipv PIL image, voor consistente downstream verwerking
+                        "metadata": getattr(chunk, "metadata", {})
+                    })
+            print(f"Extracted {len(images)} images using Unstructured.")
+        except Exception as e:
+            print(f"Error extracting images with Unstructured: {e}")
+        return images
+
+        # Als er geen afbeeldingen zijn gevonden, gebruik pdfplumber als fallback
+        if not images:
+            try:
+                with pdfplumber.open(pdf_path) as pdf:
+                    for page_number, page in enumerate(pdf.pages):
+                        if page.images:
+                            for img in page.images:
+                                x0, y0, x1, y1 = img["x0"], img["y0"], img["x1"], img["y1"]
+                                cropped_image = page.within_bbox((x0, y0, x1, y1)).to_image()
+                                images.append({
+                                    "image_data": cropped_image.original,
+                                    "metadata": {"page_number": page_number + 1},
+                                })
+                print(f"Extracted {len(images)} images using pdfplumber.")
+            except Exception as e:
+                print(f"Error extracting images with pdfplumber: {e}")
+
+        return images
 
     def extract_images_with_pdfplumber(self, pdf_path: Union[str, BytesIO], output_format: str = "PNG") -> List:
         """Temporarily disabled image extraction."""
@@ -313,7 +360,7 @@ class DocumentProcessor:
                     try:
                         display(Image(data=base64.b64decode(b64)))
                     except Exception as e:
-                        print("❌ Error displaying image:", e)
+                        print("Error displaying image:", e)
 
                     # Toon context na de afbeelding
                     print("\nContext AFTER:")
@@ -321,14 +368,66 @@ class DocumentProcessor:
                         context_el = orig_elements[i]
                         print(f"[{i}] {context_el.__class__.__name__}: {getattr(context_el, 'text', '').strip()}")
 
+    def extract_chunks_and_separate(self, pdf_path: Union[str, BytesIO]):
+        """
+        Extract chunks from PDF and separate into text, tables, and images.
+        """
+        if isinstance(pdf_path, str):
+            chunks = partition_pdf(
+                filename=pdf_path,
+                chunking_strategy="by_title",
+                extract_images=True,
+                infer_table_structure=True,
+                strategy="hi_res",
+                extract_image_block_types=["Image"],
+                extract_image_block_to_payload=True,
+                max_characters=10000,
+                combine_text_under_n_chars=2000,
+                new_after_n_chars=6000,
+            )
+        elif isinstance(pdf_path, BytesIO):
+            chunks = partition_pdf(
+                file=pdf_path,
+                chunking_strategy="by_title",
+                extract_images=True,
+                infer_table_structure=True,
+                strategy="hi_res",
+                extract_image_block_types=["Image"],
+                extract_image_block_to_payload=True,
+                max_characters=10000,
+                combine_text_under_n_chars=2000,
+                new_after_n_chars=6000,
+            )
+        else:
+            raise ValueError("pdf_path must be a string (file path) or a BytesIO object.")
 
-# Example usage
-processor = DocumentProcessor()
-pdf_file = UploadedFileMimic(name="example.pdf", content=b"...")  # Replace with actual file content
-extracted_images = processor.extract_images_with_pdfplumber(pdf_file)
+        print(f"Extracted {len(chunks)} chunks")
 
-if extracted_images:
-    for i, image in enumerate(extracted_images):
-        image.save(f"extracted_image_{i + 1}.png")
-else:
-    print("No images extracted.")
+        texts, tables, images = [], [], []
+
+        for el in chunks:
+            if isinstance(el, CompositeElement):
+                nested_elements = getattr(el.metadata, "orig_elements", [])
+                for sub_el in nested_elements:
+                    if isinstance(sub_el, NarrativeText):
+                        texts.append(sub_el)
+                    elif isinstance(sub_el, DocImage):
+                        images.append(sub_el)
+                    elif isinstance(sub_el, Table):
+                        tables.append(sub_el)
+
+        print(f"Found {len(texts)} text elements, {len(tables)} tables, {len(images)} images.")
+
+        return texts, tables, images
+
+    def display_first_image(self, images):
+        """Display the first image in base64 format."""
+        if not images:
+            print("No images found.")
+            return
+        img = images[0]
+        b64_str = img.metadata.get("image_base64", "")
+        if b64_str.startswith("data:image"):
+            b64_str = b64_str.split(",")[1]
+        image_bytes = base64.b64decode(b64_str)
+        display(IPyImage(data=image_bytes))
