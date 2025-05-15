@@ -2,86 +2,67 @@ import os
 import base64
 from io import BytesIO
 from PIL import Image as PILImage
-import torch
 from src.services.DocumentProcessor import DocumentProcessor
 
-def image_to_base64(image):
+def save_base64_image(base64_str, output_path):
     """
-    Convert a PIL Image to a Base64 string.
+    Decode a Base64 string and save it as an image file.
     """
-    buffered = BytesIO()
-    image.save(buffered, format="PNG")
-    return base64.b64encode(buffered.getvalue()).decode("utf-8")
+    try:
+        image_data = base64.b64decode(base64_str)
+        image = PILImage.open(BytesIO(image_data))
+        image.save(output_path)
+        print(f"Image saved at: {output_path}")
+    except Exception as e:
+        print(f"Failed to save image: {e}")
 
-# Initialiseer de DocumentProcessor
-processor = DocumentProcessor()
+def extract_and_save_images_from_pdf(pdf_path: str, output_dir: str):
+    """
+    Extracts images from a PDF and saves them to a specified directory.
+    Also prints base64 image strings.
+    """
+    if not os.path.exists(pdf_path):
+        raise FileNotFoundError(f"PDF file not found at: {pdf_path}")
 
-# PDF-bestandspad
-pdf_path = r"c:\gitlab\Semester 4\piipuurooyuu78\Data\AttentionIsAllYouNeed.pdf"
+    os.makedirs(output_dir, exist_ok=True)
+    processor = DocumentProcessor()
+    extracted_images = processor.extract_images(pdf_path)
 
-# Controleer of het bestand bestaat
-if not os.path.exists(pdf_path):
-    raise FileNotFoundError(f"PDF file not found at: {pdf_path}")
+    if not extracted_images:
+        print("No images extracted.")
+        return
 
-# Extract afbeeldingen met de DocumentProcessor
-extracted_images = processor.extract_images(pdf_path)
-
-if not extracted_images:
-    print("No images extracted.")
-else:
     print(f"Total extracted images: {len(extracted_images)}")
 
-# Embed afbeeldingen
-embeddings = []
-documents = []
+    for i, image_info in enumerate(extracted_images):
+        try:
+            image_base64 = getattr(image_info.metadata, "image_base64", "")
 
-for i, image_info in enumerate(extracted_images):
+            if not image_base64:
+                print(f"Image at index {i} has no valid base64 data.")
+                continue
+
+            # Strip "data:image/png;base64," if present
+            if image_base64.startswith("data:image"):
+                image_base64 = image_base64.split(",")[1]
+
+            # Debug: print first 100 characters of base64 string
+            print(f"Image {i} base64 preview: {image_base64[:100]}...")
+
+            output_path = os.path.join(output_dir, f"image_{i + 1}.png")
+            save_base64_image(image_base64, output_path)
+
+        except Exception as e:
+            print(f"Failed to process image {i}: {e}")
+
+
+if __name__ == "__main__":
+    pdf_path = r"C:\gitlab\Semester 4\piipuurooyuu78\Data\AttentionIsAllYouNeed.pdf"
+    output_dir = r"C:\gitlab\Semester 4\piipuurooyuu78\Data\images"
+
+    print("Start test...")
     try:
-        image_data = image_info["image_data"]
-        if isinstance(image_data, bytes):
-            image = PILImage.open(BytesIO(image_data)).convert("RGB")
-        elif hasattr(image_data, "convert"):
-            image = image_data.convert("RGB")
-        else:
-            print(f"Unsupported image format at index {i}. Skipping.")
-            continue
-
-        # Verwerk de afbeelding verder...
-        image_base64 = image_to_base64(image)
-        inputs = clip_processor(images=image, return_tensors="pt")
-
-        with torch.no_grad():
-            image_embedding = clip_model.get_image_features(**inputs).squeeze().numpy()
-
-        embeddings.append(image_embedding)
-        documents.append(
-            {
-                "page_content": "",
-                "metadata": {
-                    "image_index": i,
-                    "image_base64": image_base64,
-                    "id": f"Image {i + 1}",
-                    **image_info.get("metadata", {}),
-                },
-            }
-        )
+        extract_and_save_images_from_pdf(pdf_path, output_dir)
     except Exception as e:
-        print(f"Failed to process image {i}: {e}")
-
-# Vectorstore aanmaken en opslaan
-if embeddings:
-    print(f"Number of embeddings: {len(embeddings)}")
-    print(f"Metadata: {documents}")
-    try:
-        # Zorg ervoor dat `manager` en `clip_model` correct zijn geïnitialiseerd
-        image_vectorstore = manager.create_vectorstore_from_chunks(documents, clip_model)
-        if image_vectorstore:
-            save_path = r"C:\gitlab\Semester 4\piipuurooyuu78\Data\image_vectorstore"
-            image_vectorstore.save_local(save_path)
-            print(f"Image vector store saved at: {save_path}")
-        else:
-            print("Failed to create vectorstore.")
-    except Exception as e:
-        print(f"Error creating vectorstore from chunks: {e}")
-else:
-    print("No embeddings were created. Image embedding failed.")
+        print(f"Er ging iets fout: {e}")
+    print("Test klaar.")
