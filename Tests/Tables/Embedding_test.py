@@ -1,15 +1,22 @@
 from src.core.VectorStoreManager import VectorStoreManager
+from src.services.DocumentProcessor import DocumentProcessor
 from langchain.embeddings import HuggingFaceEmbeddings
+import io
 
-# Initialize VectorStoreManager and embeddings model
 manager = VectorStoreManager()
+processor = DocumentProcessor()
+
+pdf_path = "../../Data/AttentionIsAllYouNeed.pdf"
+with open(pdf_path, "rb") as f:
+    pdf_file = io.BytesIO(f.read())
+
+chunks = processor.extract_chunks_with_unstructured(pdf_file)
+
+
 embeddings_model_instance = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
 
-# Mock table data
-sample_tables = [
-    "Column1,Column2,Column3\nValue1,Value2,Value3",
-    "Header1,Header2\nData1,Data2"
-]
+
+sample_tables = processor.extract_tables_with_unstructured(chunks)
 
 # Process and embed tables
 table_vectorstore = manager.process_and_embed_tables(sample_tables, embeddings_model_instance)
