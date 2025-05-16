@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """
 Created on Wed Feb 12 13:17:02 2025
@@ -5,23 +6,18 @@ Created on Wed Feb 12 13:17:02 2025
 @author: JasperV
 """
 
-import sys
-import os
-
-PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
-sys.path.insert(0, PROJECT_ROOT)
-
 from src.utils.VenvManager import VenvManager
 from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
 from src.services.DocumentProcessor import DocumentProcessor
 import warnings
+import os
 
 # Suppress warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="langchain_core.vectorstores")
 warnings.filterwarnings("ignore", message="No relevant docs were retrieved.*", category=UserWarning)
 
-def load_settings(file_path="./settings.json"):
+def load_settings(file_path="../settings.json"):
     """
     Loads the settings from the specified file.
 

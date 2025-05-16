@@ -4,32 +4,21 @@ import re
 import datetime
 import pdfplumber
 import pandas as pd
-from PIL import Image
-from typing import List, Union
-from io import BytesIO
 import argostranslate.package
 import argostranslate.translate
-import base64
-from IPython.display import Image, display
 
 from io import BytesIO
 from concurrent.futures import ProcessPoolExecutor
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from typing import List, Dict, Tuple, Optional, Union
 
-try:
-    from unstructured.documents.elements import Table
-    print("Table is correct geïmporteerd!")
-except ModuleNotFoundError as e:
-    print(f"Fout bij importeren van Table: {e}")
-
-
+from unstructured.documents.elements import *
 from unstructured.partition.pdf import partition_pdf
 from src.data_access.UploadedFileMimic import UploadedFileMimic
 
 
 class DocumentProcessor:
-    """Processes PDFs, extracts text, tables, and images."""
+    """Processes PDFs, extracts text, and handles tables."""
 
     def __init__(self, settings=None):
         self.default_settings = {
@@ -72,8 +61,7 @@ class DocumentProcessor:
 
     def process_pdf_text(self, pdf_file: UploadedFileMimic) -> Tuple[str, datetime.datetime]:
         """Process a PDF file and extract text and tables using Unstructured."""
-        print(f"Processing PDF: {file_name}")
-        with pdf_file as pdf_stream:
+        with io.BytesIO(pdf_file.read()) as pdf_stream:
             # Extract text
             texts = self.extract_text_with_pdfplumber(pdf_stream)
 
@@ -231,14 +219,6 @@ class DocumentProcessor:
             print(f"Error extracting text with pdfplumber: {e}")
 
         return all_texts
-
-    def extract_images_with_pdfplumber(self, pdf_path: Union[str, BytesIO], output_format: str = "PNG") -> List:
-        """Temporarily disabled image extraction."""
-        return []
-
-    def process_pdf_images(self, pdf_file: UploadedFileMimic, output_format: str = "PNG") -> List:
-        """Temporarily disabled image processing."""
-        pass
 
     def create_chunks_from_text(self, text: str, file_name: str, last_updated: datetime.datetime) -> List[str]:
         """Split text into chunks for vectorization."""
