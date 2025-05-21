@@ -264,6 +264,9 @@ class DocumentProcessor:
                 # Extract tables from chunks
                 tables = self.extract_tables_with_unstructured(chunks)
 
+                # Extract images from chunks
+                images = self.extract_images_with_unstructured(chunks)
+
                 # Get metadata
                 last_updated = getattr(pdf_file, 'last_updated', None)
 
@@ -271,11 +274,12 @@ class DocumentProcessor:
                     "name": pdf_file.name,
                     "last_updated": last_updated,
                     "text": text_content,
-                    "tables": tables
+                    "tables": tables,
+                    "images": images
                 }
         except Exception as e:
             print(f"Error processing PDF {pdf_file.name}: {e}")
-            return {"name": pdf_file.name, "text": "", "tables": []}
+            return {"name": pdf_file.name, "text": "", "tables": [], "images": []}
 
     def process_multiple_pdfs(self, pdf_files: List[UploadedFileMimic]) -> List[Dict[str, Union[str, List[str]]]]:
         """Process multiple PDFs concurrently."""

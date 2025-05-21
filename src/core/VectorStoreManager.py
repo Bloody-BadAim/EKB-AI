@@ -360,6 +360,67 @@ class VectorStoreManager:
 
         return final_vectorstore
 
+    def create_vectorstore_from_pdf(self, pdf_files: List[UploadedFileMimic], document_processor: DocumentProcessor):
+        """
+        Create a vector store from PDFs by processing text, tables, and images.
+
+        Args:
+            pdf_files (List[UploadedFileMimic]): List of PDF files to process.
+            document_processor (DocumentProcessor): Instance of DocumentProcessor to extract data.
+        """
+        all_text_chunks = []
+        all_table_chunks = []
+        all_image_metadata = []
+
+        for pdf_file in pdf_files:
+            print(f"Processing file: {pdf_file.name}")
+            try:
+                # Process the PDF to extract text, tables, and images
+                processed_data = document_processor.process_pdf(pdf_file)
+
+                # Extract text chunks
+                text_chunks = document_processor.create_chunks_from_text(
+                    processed_data["text"], pdf_file.name, processed_data["last_updated"]
+                )
+                all_text_chunks.extend(text_chunks)
+
+                # Extract table chunks
+                table_chunks = [document_processor.remove_patterns(table) for table in processed_data["tables"]]
+                all_table_chunks.extend(table_chunks)
+
+                # Extract image metadata
+                all_image_metadata.extend(processed_data["images"])
+
+            except Exception as e:
+                print(f"Error processing file {pdf_file.name}: {e}")
+
+        # Create embeddings for text and tables
+        embeddings_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+        text_vectorstore = self.create_vectorstore_from_chunks(all_text_chunks, embeddings_model)
+        table_vectorstore = self.create_vectorstore_from_chunks(all_table_chunks, embeddings_model)
+
+        # Combine text and table vector stores
+        final_vectorstore = None
+        if text_vectorstore and table_vectorstore:
+            text_vectorstore.merge_from(table_vectorstore)
+            final_vectorstore = text_vectorstore
+        elif text_vectorstore:
+            final_vectorstore = text_vectorstore
+        elif table_vectorstore:
+            final_vectorstore = table_vectorstore
+
+        # Add image metadata to the vector store
+        if final_vectorstore and all_image_metadata:
+            for image_data in all_image_metadata:
+                final_vectorstore.add_document({"content": image_data, "type": "image"})
+
+        # Save the final vector store
+        if final_vectorstore:
+            self.save_vectorstore(final_vectorstore)
+            print("Vector store created and saved successfully!")
+        else:
+            print("No vector store created. Check the input files and settings.")
+
     def create_vectorstore_from_chunks(self, text_chunks: List[str],
                                        embeddings_model_instance: HuggingFaceEmbeddings) -> Optional[FAISS]:
         """Create a vector store from text chunks."""

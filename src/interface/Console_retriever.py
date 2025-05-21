@@ -16,6 +16,7 @@ import os
 # Suppress warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="langchain_core.vectorstores")
 warnings.filterwarnings("ignore", message="No relevant docs were retrieved.*", category=UserWarning)
+warnings.filterwarnings( "ignore",category=FutureWarning, message=".*torch.load.*weights_only=False.*")
 
 def load_settings(file_path="../settings.json"):
     """
@@ -149,8 +150,7 @@ if __name__ == "__main__":
     PROJECT_ROOT = os.path.abspath(os.path.join(__file__, "../../.."))
 
     # Construct the correct folder path
-    folder_path = os.path.join(
-        PROJECT_ROOT, "pdf--faiss-databases", "Test", "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
-    )
+    folder_path = os.path.join(PROJECT_ROOT, "pdf--faiss-databases", "Test", "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2")
+    #older_path = os.path.join(PROJECT_ROOT, "Data")
     settings = load_settings()
     handle_query_loop(folder_path, settings)
