@@ -6,6 +6,7 @@ import pdfplumber
 import pandas as pd
 import argostranslate.package
 import argostranslate.translate
+import warnings
 
 from io import BytesIO
 from concurrent.futures import ProcessPoolExecutor
@@ -16,6 +17,13 @@ from unstructured.documents.elements import *
 from unstructured.partition.pdf import partition_pdf
 from src.data_access.UploadedFileMimic import UploadedFileMimic
 
+# Suppress CropBox warnings from all PDF processing libraries
+warnings.filterwarnings("ignore", message="CropBox missing from /Page, defaulting to MediaBox")
+warnings.filterwarnings("ignore", category=UserWarning, message=".*CropBox.*")
+warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*CropBox.*")
+
+# Suppress torch.load warning
+warnings.filterwarnings("ignore", category=FutureWarning, message=".*torch.load.*")
 
 class DocumentProcessor:
     """Processes PDFs, extracts text, and handles tables."""
@@ -59,21 +67,53 @@ class DocumentProcessor:
 
         return argostranslate.translate.translate(text, "nl", "en")
 
-    def process_pdf_text(self, pdf_file: UploadedFileMimic) -> Tuple[str, datetime.datetime]:
-        """Process a PDF file and extract text and tables using Unstructured."""
-        with io.BytesIO(pdf_file.read()) as pdf_stream:
-            # Extract text
-            texts = self.extract_text_with_pdfplumber(pdf_stream)
+    def process_pdf(self, pdf_file: UploadedFileMimic) -> Dict[str, Any]:
+        """Process a PDF file and extract text, tables, and images."""
+        text_content = ""
+        tables = []
+        images = []
+        
+        try:
+            print("\nExtracting content from PDF...")
+            with io.BytesIO(pdf_file.read()) as pdf_stream:
+                # Extract chunks using Unstructured
+                chunks = self.extract_chunks_with_unstructured(pdf_stream)
+                
+                # Separate chunks into texts, tables, and images
+                texts, tables, images = self.separate_chunks(chunks)
+                
+                # Process text content
+                text_content = "\n".join([text.text for text in texts])
+                print(f"✓ Extracted {len(text_content)} characters of text")
+                
+                # Process tables if enabled
+                if self.settings["include tables"]:
+                    try:
+                        table_content = self.format_unstructured_tables(tables)
+                        print(f"✓ Extracted {len(tables)} tables")
+                        if table_content:
+                            text_content += "\n\n" + table_content
+                    except Exception as e:
+                        print(f"Warning: Error processing tables: {e}")
+                
+                # Process images if enabled
+                if self.settings["include images"]:
+                    try:
+                        image_content = "\n".join([self.format_image(img) for img in images])
+                        print(f"✓ Extracted {len(images)} images")
+                        if image_content:
+                            text_content += "\n\n" + image_content
+                    except Exception as e:
+                        print(f"Warning: Error processing images: {e}")
 
-            # Reset stream position
-            pdf_stream.seek(0)
+        except Exception as e:
+            print(f"❌ Error processing PDF: {str(e)}")
 
-        # Process text content
-        text_content = "\n".join([text[1] for text in texts])
-
-
-        last_updated = getattr(pdf_file, 'last_updated', None)
-        return pdf_file.name, last_updated
+        return {
+            "text": text_content,
+            "tables": tables,
+            "images": images
+        }
 
     def extract_chunks_with_unstructured(self, pdf_path: Union[str, BytesIO]):
         """Extract chunks from a PDF using Unstructured with advanced chunking strategy."""
@@ -169,16 +209,16 @@ class DocumentProcessor:
         formatted_tables = []
 
         for i, table in enumerate(tables):
-            # Convert the table to a string representation
             try:
                 # Get table metadata
                 table_number = i + 1
-                table_page = getattr(table, 'metadata', {}).get('page_number', 'Unknown')
+                metadata = getattr(table, 'metadata', {})
+                table_page = getattr(metadata, 'page_number', 'Unknown')
 
                 # Format table header
                 table_header = f"Table {table_number} (Page {table_page}):"
 
-                # Get table content (assuming you have rows to iterate over)
+                # Get table content
                 table_content = "<table border='1'>"
                 for row in table.rows:
                     table_content += "<tr>"
@@ -190,7 +230,7 @@ class DocumentProcessor:
                 # Add to formatted tables
                 formatted_tables.append(f"{table_header}\n{table_content}")
             except Exception as e:
-                print(f"Error formatting table {i}: {e}")
+                print(f"Warning: Error formatting table {i}: {e}")
                 continue
 
         return "\n\n".join(formatted_tables)
@@ -205,6 +245,8 @@ class DocumentProcessor:
         """Extract text from a PDF using pdfplumber."""
         all_texts = []
         try:
+            # Configure pdfplumber to suppress warnings
+            pdfplumber.open(pdf_path, suppress_warnings=True)
             with pdfplumber.open(pdf_path) as pdf:
                 total_pages = len(pdf.pages)
 
@@ -246,40 +288,6 @@ class DocumentProcessor:
         text = re.sub(r'\(cid:\d+\)', '', text)
         text = re.sub(fr'[.\s]{{{nr_patterns},}}', '...', text)
         return text.strip()
-
-    def process_pdf(self, pdf_file: UploadedFileMimic) -> Dict[str, Any]:
-        """Process PDF and extract text and tables."""
-        try:
-            with io.BytesIO(pdf_file.read()) as pdf_stream:
-                # Extract text and tables
-                chunks = self.extract_chunks_with_unstructured(pdf_stream)
-
-                # Reset stream position for further processing
-                pdf_stream.seek(0)
-
-                # Extract text with pdfplumber
-                texts = self.extract_text_with_pdfplumber(pdf_stream)
-                text_content = "\n".join([text[1] for text in texts])
-
-                # Extract tables from chunks
-                tables = self.extract_tables_with_unstructured(chunks)
-
-                # Extract images from chunks
-                images = self.extract_images_with_unstructured(chunks)
-
-                # Get metadata
-                last_updated = getattr(pdf_file, 'last_updated', None)
-
-                return {
-                    "name": pdf_file.name,
-                    "last_updated": last_updated,
-                    "text": text_content,
-                    "tables": tables,
-                    "images": images
-                }
-        except Exception as e:
-            print(f"Error processing PDF {pdf_file.name}: {e}")
-            return {"name": pdf_file.name, "text": "", "tables": [], "images": []}
 
     def process_multiple_pdfs(self, pdf_files: List[UploadedFileMimic]) -> List[Dict[str, Union[str, List[str]]]]:
         """Process multiple PDFs concurrently."""
