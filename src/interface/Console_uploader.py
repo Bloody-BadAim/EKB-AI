@@ -1,7 +1,10 @@
 import warnings
 import logging
+import os
+import sys
+import datetime
+from pathlib import Path
 from tqdm import tqdm
-import time
 
 # Configure logging to suppress warnings
 logging.getLogger('pdfminer').setLevel(logging.ERROR)
@@ -10,21 +13,10 @@ logging.getLogger('unstructured').setLevel(logging.ERROR)
 
 # Suppress all warnings
 warnings.filterwarnings("ignore")
-
-# Suppress specific warnings
 warnings.filterwarnings("ignore", message="CropBox missing from /Page, defaulting to MediaBox")
 warnings.filterwarnings("ignore", category=UserWarning, message=".*CropBox.*")
 warnings.filterwarnings("ignore", category=DeprecationWarning, message=".*CropBox.*")
 warnings.filterwarnings("ignore", category=FutureWarning, message=".*torch.load.*")
-
-import sys
-import os
-from pathlib import Path
-import subprocess
-import datetime
-from io import BytesIO
-
-from langchain_huggingface import HuggingFaceEmbeddings
 
 from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
@@ -54,279 +46,188 @@ def get_files_from_directory(directory_path):
     return file_handler.get_documents_from_directory(directory_path)
 
 
-def extract_pdf_information_from_uploaded_file(uploaded_file, settings):
+def create_uploaded_file_mimics(file_paths):
     """
-    Extracts tables and text content from an UploadedFileMimic object using Unstructured.
-
+    Create UploadedFileMimic objects from file paths.
+    
     Args:
-        uploaded_file (UploadedFileMimic): The uploaded file mimic instance containing PDF data.
-        settings (dict): The settings used by the document processor.
-
+        file_paths (list): List of file paths to convert to UploadedFileMimic objects
+        
     Returns:
-        tuple: A tuple containing tables and text content.
+        list: List of UploadedFileMimic objects
     """
-    document_processor = DocumentProcessor(settings)
-    result = document_processor.process_pdf(uploaded_file)
-    tables = result.get("tables", [])
-    text = result.get("text", "")
-    return tables, text
-
-
-def combine_extracted_data(settings, tables, texts, include_tables=True):
-    """
-    Combines the extracted tables and text content into a single document.
-
-    Args:
-        settings (dict): The settings used by the document processor.
-        tables (list): A list of extracted tables from the PDF.
-        texts (str): The extracted text content from the PDF.
-        include_tables (bool, optional): to include tables in the combined document. Default is True.
-
-    Returns:
-        str: The combined text and table content as a single document.
-    """
-    try:
-        if include_tables and tables:
-            # Convert tables to strings if they're not already
-            tables_text = []
-            for table in tables:
-                if isinstance(table, str):
-                    tables_text.append(table)
-                else:
-                    # Try to get HTML representation or convert to string
-                    try:
-                        html = getattr(table.metadata, "text_as_html", None)
-                        if html:
-                            tables_text.append(html)
-                        else:
-                            tables_text.append(str(table))
-                    except:
-                        tables_text.append(str(table))
-            
-            tables_text = "\n\n".join(tables_text)
-            combined = f"{texts}\n\n=== TABLES ===\n\n{tables_text}"
-        else:
-            combined = texts
-        return combined
-    except Exception as e:
-        print(f"Warning: Error combining data: {e}")
-        return texts  # Return just the text if there's an error with tables
-
-
-def translate_text_to_english(settings, combined_text):
-    """
-    Translates the combined document content from Dutch to English.
-
-    Args:
-        settings (dict): The settings used by the document processor.
-        combined_text (str): The text content to be translated.
-
-    Returns:
-        str: The translated text in English.
-    """
-    document_processor = DocumentProcessor(settings)
-    return document_processor.translate_nl_to_en(combined_text)
-
-
-def create_chunks_from_text(settings, combined_translated, single_file_path):
-    """
-    Creates text chunks from the translated document content.
-
-    Args:
-        settings (dict): The settings used by the document processor.
-        combined_translated (str): The translated document content.
-        single_file_path (str): The path to the original file being processed.
-
-    Returns:
-        list: A list of text chunks created from the translated document content.
-    """
-    document_processor = DocumentProcessor(settings)
-
-    # Parse the last_updated date or use current date if not available
-    try:
-        last_updated = datetime.datetime.strptime("30-11-1996", "%d-%m-%Y")
-    except:
-        last_updated = datetime.datetime.now()
-
-    return document_processor.create_chunks_from_text(combined_translated, file_name=single_file_path,
-                                                      last_updated=last_updated)
-
-
-def create_vector_store_with_extraction(files, settings, department):
-    """
-    Creates a vector store by extracting text and tables from the provided files.
-
-    Args:
-        files (list): A list of UploadedFileMimic files to process.
-        settings (dict): The settings used to configure the vector store.
-        department (str): The department for which the vector store is being created.
-    """
-    vector_store_manager = VectorStoreManager(settings)
-    all_text_chunks = []
-
-    print("\n" + "="*50)
-    print("Starting PDF Processing Pipeline")
-    print("="*50)
-
-    for file in files:
-        print(f"\nProcessing file: {file.name}")
+    uploaded_files = []
+    for file_path in file_paths:
         try:
-            # Process PDF and extract content
-            document_processor = DocumentProcessor(settings)
-            result = document_processor.process_pdf(file)
+            with open(file_path, 'rb') as f:
+                file_content = f.read()
             
-            # Get extracted content
-            text_content = result.get("text", "")
-            tables = result.get("tables", [])
-            
-            if not text_content:
-                print("❌ No text content extracted from PDF")
-                continue
-            
-            # Combine extracted data
-            print("\nCombining extracted content...")
-            combined = combine_extracted_data(settings, tables, text_content)
-            print(f"✓ Combined text length: {len(combined)} characters")
-
-            # Translate to English
-            print("\nTranslating content to English...")
-            combined_translated = translate_text_to_english(settings, combined)
-            print(f"✓ Translated text length: {len(combined_translated)} characters")
-
-            # Create text chunks
-            print("\nCreating text chunks...")
-            chunks = create_chunks_from_text(settings, combined_translated, file.name)
-            print(f"✓ Created {len(chunks)} text chunks")
-
-            all_text_chunks.extend(chunks)
+            # Create UploadedFileMimic object with new constructor
+            uploaded_file = UploadedFileMimic(
+                name=os.path.basename(file_path),
+                content=file_content,
+                last_updated=datetime.datetime.fromtimestamp(os.path.getmtime(file_path))
+            )
+            uploaded_files.append(uploaded_file)
+            print(f"✓ Loaded file: {os.path.basename(file_path)}")
         except Exception as e:
-            print(f"❌ Error processing file {file.name}: {e}")
-            continue
+            print(f"❌ Error loading file {file_path}: {e}")
+    
+    return uploaded_files
 
-    if not all_text_chunks:
-        print("\n❌ No text chunks were created from any files")
-        return
 
-    # Create vector store for all chunks
+def process_and_create_vectorstore(files, settings, store_name, category="default"):
+    """
+    Process files and create a vector store using the new RAG pipeline.
+    
+    Args:
+        files (list): List of UploadedFileMimic objects to process
+        settings (dict): Settings to configure the vector store manager
+        store_name (str): Name for the vector store
+        category (str): Category for organizing vector stores
+        
+    Returns:
+        str: Path to the created vector store
+    """
+    # Get project root directory for absolute paths
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+    
+    # Get database directory from settings or use default
+    db_dir = settings.get("database directory path", "pdf--faiss-databases")
+    
+    # Ensure database directory is an absolute path
+    if not os.path.isabs(db_dir):
+        db_dir = str(PROJECT_ROOT / db_dir)
+    
+    # Update settings to match the new VectorStoreManager format
+    updated_settings = {
+        "embeddings_model_path": settings.get("embeddings name", "sentence-transformers/all-MiniLM-L6-v2"),
+        "database_directory": db_dir,  # Use absolute path
+        "max_workers": settings.get("nr of workers", 4),
+        "device": "cuda" if settings.get("use_cuda", True) else "cpu",
+        "batch_size": 32,
+        "normalize_embeddings": True
+    }
+    
+    # Create document processor settings
+    doc_processor_settings = {
+        "chunk_size": settings.get("chunk size", 1024),
+        "chunk_overlap": int(settings.get("chunk size", 1024) * settings.get("chunk overlap %", 20) / 100),
+        "nr_of_workers": settings.get("nr of workers", 4),
+        "include_tables": settings.get("include tables", True),
+        "include_images": settings.get("include images", True),
+        "table_extraction_mode": "unstructured"
+    }
+    
+    # Initialize vector store manager with the updated settings
+    vector_store_manager = VectorStoreManager(updated_settings)
+    
     print("\n" + "="*50)
-    print("Creating Vector Store")
+    print(f"Creating Vector Store: {store_name}")
+    print(f"Database Directory: {db_dir}")
     print("="*50)
     
-    embeddings_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-    print(f"\nProcessing {len(all_text_chunks)} chunks...")
-    
     try:
-        # Create vector store
-        vectorstore = vector_store_manager.create_vectorstore_from_chunks(all_text_chunks, embeddings_model)
-
-        # Save the vector store
-        if vectorstore:
-            print("\nSaving vector store...")
-            vector_store_manager.handle_results(
-                vectorstore=vectorstore,
-                previous_vectorstore=None,
-                pdf_docs=files,
-                nr_file_processing=1,
-                total_files=len(files),
-                department_to_save=department,
-                save_as="vectorstore"
-            )
-            print("✓ Vector store created and saved successfully!")
+        # Use the new unified create_vectorstore method
+        db_path = vector_store_manager.create_vectorstore(
+            name=store_name,
+            pdf_files=files,
+            category=category
+        )
+        
+        if db_path:
+            print(f"\n✓ Vector store created successfully at: {db_path}")
         else:
-            print("❌ No vector store created. Check the input files and settings.")
+            print("\n❌ Failed to create vector store")
+            
+        return db_path
+        
     except Exception as e:
-        print(f"❌ Error creating vector store: {e}")
+        print(f"\n❌ Error creating vector store: {e}")
+        return None
 
+
+def console_upload_main():
+    """
+    Main function for the console uploader.
+    """
     print("\n" + "="*50)
-    print("Processing Complete!")
-    print("="*50 + "\n")
-
-def process_documents_and_vectorstore():
-    """
-    Main logic to handle the toggle between creating a vector store or processing a document.
-    """
-    toggle = 1
-    print("Starting document processing...")
-
-    home_dir = get_home_directory()
+    print("PDF to Vector Store Uploader")
+    print("="*50)
+    
+    # Get project root directory
     PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
     print("Project root directory:", PROJECT_ROOT)
-
-    data_directory = PROJECT_ROOT / "Data"
-    if not data_directory.exists():
-        data_directory.mkdir(exist_ok=True)
-        print(f"Created data directory: {data_directory}")
-
-    files_directory_path = str(data_directory)
-    single_file_path = str(data_directory / "AttentionIsAllYouNeed.pdf")
-    print(f"Looking for file at: {single_file_path}")
-
+    
+    # Load settings
     settings_path = PROJECT_ROOT / "src/settings.json"
-    if not settings_path.exists():
-        print(f"Settings file not found at {settings_path}")
+    file_handler = FileHandler()
+    
+    if settings_path.exists():
+        settings = file_handler.read_data(file_path=str(settings_path))
+        print("✓ Loaded settings from:", settings_path)
+    else:
+        print(f"⚠️ Settings file not found at {settings_path}. Using defaults.")
         settings = {
             "chunk size": 1024,
             "chunk overlap %": 20,
-            "nr of workers": 1,
+            "nr of workers": 4,
             "include tables": True,
-            "include images": True
+            "include images": True,
+            "embeddings name": "sentence-transformers/all-MiniLM-L6-v2",
+            "database directory path": "pdf--faiss-databases"
         }
+    
+    # Get user input for file directory or use default
+    print("\nEnter directory containing PDF files to process")
+    print(f"(Press Enter to use default: {PROJECT_ROOT / 'Data'}): ", end='')
+    dir_input = input().strip()
+    
+    if dir_input:
+        files_directory_path = dir_input
     else:
-        file_handler = FileHandler()
-        settings = file_handler.read_data(file_path=str(settings_path))
-    print("Using settings:", settings)
-
-    vector_store_manager = VectorStoreManager(settings)
-    document_processor = DocumentProcessor(settings)
-
-    if toggle == 0:
-        print("Processing multiple files...")
+        files_directory_path = PROJECT_ROOT / "Data"
+        # Create directory if it doesn't exist
         if not os.path.exists(files_directory_path):
-            print(f"Directory does not exist: {files_directory_path}")
-            return
+            os.makedirs(files_directory_path)
+            print(f"Created directory: {files_directory_path}")
+    
+    # Get user input for vector store name
+    print("\nEnter a name for the vector store (e.g., 'project_docs'): ", end='')
+    store_name = input().strip()
+    
+    if not store_name:
+        store_name = f"vectorstore_{datetime.datetime.now().strftime('%Y%m%d')}"
+        print(f"Using default name: {store_name}")
+    
+    # Get user input for category
+    print("\nEnter a category for organizing vector stores")
+    print("(Press Enter to use default: 'default'): ", end='')
+    category = input().strip() or "default"
+    
+    # Get PDF files - this already returns UploadedFileMimic objects
+    uploaded_files = file_handler.get_documents_from_directory(files_directory_path)
+    
+    if not uploaded_files:
+        print(f"\n❌ No PDF files found in {files_directory_path}")
+        return
+    
+    print(f"\nFound {len(uploaded_files)} files to process")
+    
+    # Create vector store
+    db_path = process_and_create_vectorstore(uploaded_files, settings, store_name, category)
+    
+    if db_path:
+        print("\nVector store path (use this with console_retriever.py):")
+        print(f"{db_path}")
+    
+    print("\n" + "="*50)
+    print("Process completed!")
+    print("="*50)
 
-        files = get_files_from_directory(files_directory_path)
-        if not files:
-            print(f"No files found in {files_directory_path}")
-            return
-
-        print(f"Creating vector store from {len(files)} files")
-        vector_store_manager.create_vectorstore_from_pdf(files, document_processor)
-
-    elif toggle == 1:
-        print("Processing single file...")
-        if not os.path.exists(single_file_path):
-            print(f"File does not exist: {single_file_path}")
-            return
-
-        print(f"Found file: {single_file_path}")
-        # To process a single file, create an UploadedFileMimic from it
-        with open(single_file_path, 'rb') as pdf_file:
-            pdf_data = pdf_file.read()
-            print(f"Read {len(pdf_data)} bytes from file")
-
-        file_id = os.path.basename(single_file_path)
-        name = os.path.basename(single_file_path)
-        last_updated = datetime.datetime.fromtimestamp(os.path.getmtime(single_file_path))
-        mime_type = "application/pdf"
-        size = os.path.getsize(single_file_path)
-
-        print(f"Creating UploadedFileMimic for {name}")
-        uploaded_file = UploadedFileMimic(
-            file_id=file_id,
-            name=name,
-            last_updated=last_updated,
-            type=mime_type,
-            size=size,
-            data=pdf_data
-        )
-
-        print("Creating vector store with extraction...")
-        create_vector_store_with_extraction([uploaded_file], settings, "test_department")
-        print("Vector store creation completed.")
 
 if __name__ == "__main__":
     print("Starting console uploader...")
     VenvManager.activate_venv()
-    process_documents_and_vectorstore()
+    console_upload_main()
     print("Console uploader completed.")

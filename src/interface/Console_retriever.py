@@ -1,4 +1,3 @@
-
 # -*- coding: utf-8 -*-
 """
 Created on Wed Feb 12 13:17:02 2025
@@ -150,7 +149,7 @@ if __name__ == "__main__":
     PROJECT_ROOT = os.path.abspath(os.path.join(__file__, "../../.."))
 
     # Construct the correct folder path
-    folder_path = os.path.join(PROJECT_ROOT, "pdf--faiss-databases", "Test", "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2")
+    folder_path = os.path.join(PROJECT_ROOT, "pdf--faiss-databases", "Test", "Test_2025-05-21_all-MiniLM-L6-v2")
     #older_path = os.path.join(PROJECT_ROOT, "Data")
     settings = load_settings()
     handle_query_loop(folder_path, settings)

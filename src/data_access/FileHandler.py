@@ -209,15 +209,15 @@ class FileHandler:
 
                 with open(file_path, "rb") as f:
                     files_processing += 1
-                    file_data = f.read()
+                    file_content = f.read()
                     files.append(
                         UploadedFileMimic(
+                            name=str(file_path.name),
+                            content=file_content,
                             file_id=str(file_path),
-                            name=str(file_path),
                             last_updated=self.get_last_modification_time(file_path),
                             type="application/pdf",
-                            size=os.path.getsize(file_path),
-                            data=file_data
+                            size=os.path.getsize(file_path)
                         )
                     )
             except (FileNotFoundError, PermissionError) as error:
