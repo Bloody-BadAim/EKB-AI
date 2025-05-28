@@ -10,6 +10,7 @@ import re
 import gc
 import datetime
 import pickle
+import torch
 from PIL import Image as PILImage
 from io import BytesIO
 import base64
@@ -17,10 +18,12 @@ import numpy as np
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
+from langchain.embeddings.base import Embeddings
 from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExecutor
 from torch import cuda
 from tqdm import tqdm
 from typing import List, Set, Optional
+from transformers import CLIPProcessor, CLIPModel
 
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.UploadedFileMimic import UploadedFileMimic
@@ -461,39 +464,67 @@ class VectorStoreManager:
             print(f"Error creating table embeddings: {e}")
             return None
 
-    def process_and_embed_images(self, image_chunks: List[bytes], embeddings_model_instance):
-        """Process images (as bytes) and create embeddings for them."""
-        if not image_chunks:
-            print("No images found to embed.")
-            return None
-
-        embeddings = []
-        metadatas = []
-
-        for i, image_bytes in enumerate(image_chunks):
-            try:
-                # Controleer of de bytes een geldige afbeelding vormen
-                image = PILImage.open(BytesIO(image_bytes)).convert("RGB")
-                print(f"Image {i} successfully loaded.")
-
-                # Genereer embedding met het model
-                image_embedding = embeddings_model_instance.embed_image(image)
-                print(f"Embedding for image {i} created successfully.")
-
-                embeddings.append(image_embedding)
-                metadatas.append({"image_index": i, "id": f"Image {i + 1}"})
-            except Exception as e:
-                print(f"Failed to process image {i}: {e}")
-
-        if not embeddings:
-            print("No embeddings were created.")
-            return None
-
-        # Maak een vectorstore aan
+    def process_and_embed_images(self, image_docs: List["UploadedFileMimic"], embeddings_model_instance=None):
+        """
+        Embed images using CLIP and return a FAISS vectorstore.
+        image_docs: List of UploadedFileMimic (or file-like objects with .read() and .name)
+        """
         try:
-            vectorstore = FAISS.from_embeddings(embeddings, metadatas)
-            print(f"Successfully created vector store for {len(embeddings)} images.")
-            return vectorstore
+            processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
+            model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
+            model.eval()
+            if torch.cuda.is_available():
+                model = model.to("cuda")
+
+            image_documents = []
+            embeddings = []
+            metadatas = []
+            docs = []
+
+            for img_file in image_docs:
+                try:
+                    image = PILImage.open(BytesIO(img_file.read())).convert("RGB")
+                    inputs = processor(images=image, return_tensors="pt")
+                    if torch.cuda.is_available():
+                        inputs = {k: v.to("cuda") for k, v in inputs.items()}
+                    with torch.no_grad():
+                        image_embedding = model.get_image_features(**inputs)
+                        image_embedding = image_embedding / image_embedding.norm(p=2, dim=-1, keepdim=True)
+
+                    doc = Document(
+                        page_content=f"Image: {img_file.name}",
+                        metadata={"source": img_file.name}
+                    )
+                    docs.append(doc)
+                    embeddings.append(image_embedding.squeeze().cpu().numpy())
+                    metadatas.append(doc.metadata)
+
+                except Exception as e:
+                    print(f"Failed to process image {getattr(img_file, 'name', 'unknown')}: {e}")
+
+            if docs and embeddings:
+                embedding_instance = CLIPEmbeddingsWrapper(model, processor)
+                vectorstore = FAISS.from_documents(docs, embedding_instance)
+                return vectorstore
+
         except Exception as e:
-            print(f"Error creating image vector store: {e}")
-            return None
+            print(f"Error embedding images: {e}")
+        return None
+
+class CLIPEmbeddingsWrapper(Embeddings):
+    def __init__(self, model, processor):
+        self.model = model
+        self.processor = processor
+
+    def embed_documents(self, texts):
+        embeddings = []
+        for text in texts:
+            inputs = self.processor(text=text, return_tensors="pt", padding=True)
+            with torch.no_grad():
+                output = self.model.get_text_features(**inputs)
+                output = output / output.norm(p=2, dim=-1, keepdim=True)
+                embeddings.append(output.squeeze().cpu().numpy())
+        return embeddings
+
+    def embed_query(self, text):
+        return self.embed_documents([text])[0]
