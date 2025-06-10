@@ -40,7 +40,7 @@ class ConsoleUploader:
             settings_path: Path to the settings JSON file
         """
         # Get the project root directory (where console_uploader.py is located)
-        self.project_root = Path(__file__).resolve().parent.parent
+        self.project_root = Path(__file__).resolve().parent.parent.parent
 
         # Set paths relative to project root
         self.settings_path = self.project_root / settings_path
