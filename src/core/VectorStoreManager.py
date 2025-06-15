@@ -1,3 +1,9 @@
+#!/usr/bin/env python3
+"""
+Updated VectorStoreManager with SettingsManager integration
+Now loads from settings.json with intelligent defaults
+"""
+
 import os
 import gc
 import json
@@ -22,32 +28,33 @@ from sklearn.metrics.pairwise import cosine_similarity
 
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.UploadedFileMimic import UploadedFileMimic
+from src.utils.SettingsManager import get_settings, load_component_settings
 
 logger = logging.getLogger(__name__)
 
 
 class VectorStoreManager:
-    """High-performance VectorStore manager for Dutch/English user manuals."""
+    """High-performance VectorStore manager with settings.json integration."""
 
-    def __init__(self, settings=None):
-        # Default settings
-        defaults = {
-            "embeddings_model_path": "sentence-transformers/all-MiniLM-L6-v2",
-            "database_directory": "pdf--faiss-databases",
-            "device": "cuda" if cuda.is_available() else "cpu",
-            "batch_size": 128,
-            "max_workers": min(8, os.cpu_count()),
-            "enable_caching": True,
-            "cache_directory": "cache",
-            "enable_deduplication": True,
-            "similarity_threshold": 0.95,
-            "quality_threshold": 0.7,
-        }
+    def __init__(self, custom_settings: Optional[Dict[str, Any]] = None):
+        """
+        Initialize VectorStoreManager with settings from settings.json + custom overrides.
 
-        self.settings = {**defaults, **(settings or {})}
+        Args:
+            custom_settings: Optional custom settings to override defaults/JSON settings
+        """
+        # Load settings using the settings manager
+        self.settings = load_component_settings("VectorStoreManager", custom_settings)
 
-        # Initialize document processor
-        self.document_processor = DocumentProcessor(settings)
+        logger.info(f"VectorStoreManager initialized:")
+        logger.info(f"  Device: {self.settings['device']}")
+        logger.info(f"  Batch size: {self.settings['batch_size']}")
+        logger.info(f"  Workers: {self.settings['max_workers']}")
+        logger.info(f"  Caching: {self.settings['enable_caching']}")
+        logger.info(f"  Image extraction: {self.settings['extract_images']}")
+
+        # Initialize document processor with same settings
+        self.document_processor = DocumentProcessor(self.settings)
         self._setup_directories()
 
         # Performance tracking and caching
@@ -56,28 +63,34 @@ class VectorStoreManager:
         self.stats = {"cache_hits": 0, "cache_misses": 0, "processing_time": 0}
 
     def _setup_directories(self):
-        """Setup required directories."""
-        for dir_path in [self.settings["database_directory"], self.settings["cache_directory"]]:
-            os.makedirs(dir_path, exist_ok=True)
+        """Setup required directories from settings."""
+        dirs_to_create = [
+            self.settings["database_directory"],
+            self.settings["cache_directory"]
+        ]
+
+        for dir_path in dirs_to_create:
+            if dir_path:  # Only create if path is specified
+                os.makedirs(dir_path, exist_ok=True)
+                logger.debug(f"Ensured directory exists: {dir_path}")
 
     def get_embeddings_model(self) -> HuggingFaceEmbeddings:
-        """Get cached embeddings model with GPU optimizations."""
+        """Get cached embeddings model with settings-based configuration."""
         if self._embeddings_model is None:
             model_kwargs = {"device": self.settings["device"]}
 
-            # Only add GPU optimizations if CUDA is available and working
+            # GPU optimizations if CUDA available and enabled
             if self.settings["device"] == "cuda" and cuda.is_available():
                 try:
-                    # Enable tensor core optimizations
                     torch.backends.cuda.matmul.allow_tf32 = True
                     torch.backends.cudnn.allow_tf32 = True
                 except:
-                    pass  # Ignore if not supported
+                    pass
 
-            # Simple encode kwargs to avoid conflicts
+            # Encode kwargs from settings
             encode_kwargs = {
                 "batch_size": self.settings["batch_size"],
-                "normalize_embeddings": True,
+                "normalize_embeddings": self.settings.get("normalize_embeddings", True),
             }
 
             try:
@@ -86,16 +99,17 @@ class VectorStoreManager:
                     model_kwargs=model_kwargs,
                     encode_kwargs=encode_kwargs
                 )
-                logger.info(f"✓ Embeddings model loaded on {self.settings['device']}")
+                logger.info(
+                    f"✓ Embeddings model loaded: {self.settings['embeddings_model_path']} on {self.settings['device']}")
             except Exception as e:
-                # Fallback for maximum compatibility - minimal parameters
                 logger.warning(f"Initial model loading failed: {e}")
                 logger.info("Trying with minimal configuration...")
 
+                # Fallback configuration
                 self._embeddings_model = HuggingFaceEmbeddings(
                     model_name=self.settings["embeddings_model_path"],
                     model_kwargs={"device": self.settings["device"]},
-                    encode_kwargs={"batch_size": 16}  # Very conservative batch size
+                    encode_kwargs={"batch_size": 16}
                 )
                 logger.info(f"✓ Embeddings model loaded with minimal config on {self.settings['device']}")
 
@@ -106,7 +120,7 @@ class VectorStoreManager:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def _cache_embeddings(self, texts: List[str]) -> np.ndarray:
-        """Get embeddings with intelligent caching."""
+        """Get embeddings with intelligent caching based on settings."""
         if not self.settings["enable_caching"]:
             return self.get_embeddings_model().embed_documents(texts)
 
@@ -122,32 +136,32 @@ class VectorStoreManager:
                 cached_embeddings[i] = self._embedding_cache[cache_key]
                 self.stats["cache_hits"] += 1
             else:
-                # Check disk cache
-                cache_file = os.path.join(self.settings["cache_directory"], f"{cache_key}.pkl")
-                if os.path.exists(cache_file):
-                    try:
-                        with open(cache_file, 'rb') as f:
-                            embedding = pickle.load(f)
-                            cached_embeddings[i] = embedding
-                            self._embedding_cache[cache_key] = embedding
-                            self.stats["cache_hits"] += 1
-                    except:
-                        texts_to_embed.append((i, text, cache_key))
-                        self.stats["cache_misses"] += 1
-                else:
-                    texts_to_embed.append((i, text, cache_key))
-                    self.stats["cache_misses"] += 1
+                # Check disk cache if enabled
+                if self.settings.get("cache_embeddings_to_disk", False):
+                    cache_file = os.path.join(self.settings["cache_directory"], f"{cache_key}.pkl")
+                    if os.path.exists(cache_file):
+                        try:
+                            with open(cache_file, 'rb') as f:
+                                embedding = pickle.load(f)
+                                cached_embeddings[i] = embedding
+                                self._embedding_cache[cache_key] = embedding
+                                self.stats["cache_hits"] += 1
+                                continue
+                        except:
+                            pass
 
-        # Embed non-cached texts in smaller batches to avoid issues
+                texts_to_embed.append((i, text, cache_key))
+                self.stats["cache_misses"] += 1
+
+        # Embed non-cached texts
         if texts_to_embed:
             batch_texts = [text for _, text, _ in texts_to_embed]
 
             try:
-                # Use simple embed_documents without extra parameters
                 batch_embeddings = self.get_embeddings_model().embed_documents(batch_texts)
             except Exception as e:
                 logger.error(f"Embedding failed: {e}")
-                # Try with smaller batches
+                # Fallback to individual embeddings
                 batch_embeddings = []
                 for text in batch_texts:
                     try:
@@ -156,7 +170,7 @@ class VectorStoreManager:
                     except Exception as e2:
                         logger.error(f"Single text embedding failed: {e2}")
                         # Use zero vector as fallback
-                        batch_embeddings.append([0.0] * 384)  # Default embedding size
+                        batch_embeddings.append([0.0] * 384)
 
             # Cache new embeddings
             for j, (i, text, cache_key) in enumerate(texts_to_embed):
@@ -164,20 +178,22 @@ class VectorStoreManager:
                     embedding = np.array(batch_embeddings[j])
                     cached_embeddings[i] = embedding
 
-                    # Save to cache
+                    # Memory cache
                     self._embedding_cache[cache_key] = embedding
-                    cache_file = os.path.join(self.settings["cache_directory"], f"{cache_key}.pkl")
-                    try:
-                        with open(cache_file, 'wb') as f:
-                            pickle.dump(embedding, f)
-                    except:
-                        pass
 
-        # Combine results in order
+                    # Disk cache if enabled
+                    if self.settings.get("cache_embeddings_to_disk", False):
+                        cache_file = os.path.join(self.settings["cache_directory"], f"{cache_key}.pkl")
+                        try:
+                            with open(cache_file, 'wb') as f:
+                                pickle.dump(embedding, f)
+                        except:
+                            pass
+
         return np.array([cached_embeddings[i] for i in range(len(texts))])
 
     def _deduplicate_chunks(self, chunks: List[Dict]) -> List[Dict]:
-        """Remove duplicates using text hash and semantic similarity."""
+        """Remove duplicates using settings-based configuration."""
         if not self.settings["enable_deduplication"] or len(chunks) < 2:
             return chunks
 
@@ -190,7 +206,9 @@ class VectorStoreManager:
                 seen_hashes.add(text_hash)
                 unique_chunks.append(chunk)
 
-        # Step 2: Semantic deduplication for large sets
+        # Step 2: Semantic deduplication
+        similarity_threshold = self.settings.get("similarity_threshold_dedup", 0.95)
+
         if len(unique_chunks) > 500:
             texts = [chunk["text"] for chunk in unique_chunks]
             embeddings = self._cache_embeddings(texts)
@@ -203,7 +221,7 @@ class VectorStoreManager:
                 for j in range(i + 1, len(unique_chunks)):
                     if j in to_remove:
                         continue
-                    if similarity_matrix[i][j] > self.settings["similarity_threshold"]:
+                    if similarity_matrix[i][j] > similarity_threshold:
                         # Keep longer chunk
                         if len(unique_chunks[i]["text"]) >= len(unique_chunks[j]["text"]):
                             to_remove.add(j)
@@ -218,7 +236,7 @@ class VectorStoreManager:
 
     def create_vectorstore(self, name: str, pdf_files: List[UploadedFileMimic],
                            category: str = "default") -> str:
-        """Create or update vectorstore with optimized processing."""
+        """Create or update vectorstore using settings configuration."""
         start_time = time.time()
 
         # Validate PDFs only
@@ -226,15 +244,15 @@ class VectorStoreManager:
         if not pdf_files:
             raise ValueError("No PDF files provided")
 
-        # Setup paths
+        # Setup paths using settings
         db_name = self._format_db_name(name)
         db_path = os.path.join(self.settings["database_directory"], category, db_name)
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
 
         logger.info(f"Creating vectorstore: {name} ({len(pdf_files)} PDFs)")
 
-        # Check for incremental update
-        if os.path.exists(db_path):
+        # Check for incremental update if enabled
+        if self.settings.get("incremental_indexing", True) and os.path.exists(db_path):
             existing_files = self._get_processed_files(db_path)
             new_files = [f for f in pdf_files if f.name not in existing_files]
             if not new_files:
@@ -268,7 +286,7 @@ class VectorStoreManager:
         processing_time = time.time() - start_time
         self.stats["processing_time"] += processing_time
 
-        # Calculate cache hit rate safely
+        # Calculate cache hit rate
         total_cache_operations = self.stats["cache_hits"] + self.stats["cache_misses"]
         cache_hit_rate = (
                     self.stats["cache_hits"] / total_cache_operations * 100) if total_cache_operations > 0 else 0.0
@@ -280,10 +298,10 @@ class VectorStoreManager:
         return db_path
 
     def _process_files_to_chunks(self, pdf_files: List[UploadedFileMimic]) -> List[Dict]:
-        """Process PDFs to quality chunks with parallel processing."""
+        """Process PDFs to quality chunks using settings configuration."""
         logger.info(f"Processing {len(pdf_files)} PDF files...")
 
-        # Process PDFs with reduced parallelism for stability
+        # Use settings for worker count
         max_workers = min(self.settings["max_workers"], len(pdf_files))
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -293,11 +311,15 @@ class VectorStoreManager:
             processed_results = []
             failed_files = []
 
-            for future in as_completed(future_to_file):
+            timeout = self.settings.get("timeout_seconds", 300)
+
+            for future in as_completed(future_to_file, timeout=timeout):
                 pdf_file = future_to_file[future]
                 try:
-                    result = future.result(timeout=300)
-                    if result and result.get("text") and len(result["text"].strip()) > 50:
+                    result = future.result(timeout=timeout)
+                    min_length = self.settings.get("min_content_length", 50)
+
+                    if result and result.get("text") and len(result["text"].strip()) > min_length:
                         processed_results.append(result)
                         logger.info(f"✓ Successfully processed: {pdf_file.name}")
                     else:
@@ -320,7 +342,7 @@ class VectorStoreManager:
             text = result.get("text", "")
             metadata = result.get("metadata", {})
 
-            if not text or len(text.strip()) < 100:
+            if not text or len(text.strip()) < self.settings.get("min_content_length", 100):
                 continue
 
             # Create chunks using existing method or manual chunking
@@ -339,7 +361,7 @@ class VectorStoreManager:
                     chunk_texts = text_splitter.split_text(text)
                     chunks = []
                     for i, chunk_text in enumerate(chunk_texts):
-                        if len(chunk_text.strip()) < 50:  # Skip very short chunks
+                        if len(chunk_text.strip()) < 50:
                             continue
                         chunk_metadata = metadata.copy()
                         chunk_metadata.update({
@@ -352,9 +374,10 @@ class VectorStoreManager:
                             "metadata": chunk_metadata
                         })
 
-                # Filter by quality
+                # Filter by quality using settings threshold
+                quality_threshold = self.settings.get("quality_threshold", 0.7)
                 quality_chunks = [c for c in chunks
-                                  if self._calculate_chunk_quality(c["text"]) >= self.settings["quality_threshold"]]
+                                  if self._calculate_chunk_quality(c["text"]) >= quality_threshold]
                 all_chunks.extend(quality_chunks)
 
             except Exception as e:
@@ -362,15 +385,17 @@ class VectorStoreManager:
                 continue
 
         if not all_chunks:
-            raise ValueError("No quality chunks could be created. Try lowering quality_threshold or check PDF content.")
+            threshold = self.settings.get("quality_threshold", 0.7)
+            raise ValueError(
+                f"No quality chunks could be created. Try lowering quality_threshold from {threshold} or check PDF content.")
 
         logger.info(f"Created {len(all_chunks)} chunks from {len(processed_results)} documents")
 
-        # Deduplicate
+        # Deduplicate based on settings
         return self._deduplicate_chunks(all_chunks)
 
     def _calculate_chunk_quality(self, text: str) -> float:
-        """Calculate chunk quality score."""
+        """Calculate chunk quality score using settings parameters."""
         if len(text.strip()) < 50:
             return 0.0
 
@@ -396,13 +421,13 @@ class VectorStoreManager:
 
     def query_vectorstore(self, path: str, query: str, top_k: int = 5,
                           language_filter: str = None, auto_translate: bool = True) -> List[Dict]:
-        """Advanced query with multilingual support and structured content extraction."""
+        """Advanced query with settings-based configuration."""
         vectorstore = FAISS.load_local(path, self.get_embeddings_model(),
                                        allow_dangerous_deserialization=True)
 
-        # Auto-translate Dutch queries
+        # Auto-translate Dutch queries if enabled
         original_query = query
-        if auto_translate and self._detect_language(query) == "nl":
+        if auto_translate and self.settings.get("auto_translate", True) and self._detect_language(query) == "nl":
             try:
                 query = self.document_processor.translate_to_english(query, "nl")
                 logger.info(f"Translated: '{original_query}' → '{query}'")
@@ -627,6 +652,13 @@ class VectorStoreManager:
             "cache_stats": {
                 "hits": self.stats["cache_hits"],
                 "misses": self.stats["cache_misses"]
+            },
+            "settings_used": {
+                "quality_threshold": self.settings.get("quality_threshold"),
+                "chunk_size": self.settings.get("chunk_size"),
+                "device": self.settings.get("device"),
+                "enable_deduplication": self.settings.get("enable_deduplication"),
+                "extract_images": self.settings.get("extract_images")
             }
         }
 
@@ -639,7 +671,8 @@ class VectorStoreManager:
             "system": {
                 "device": self.settings["device"],
                 "cache_enabled": self.settings["enable_caching"],
-                "workers": self.settings["max_workers"]
+                "workers": self.settings["max_workers"],
+                "image_extraction": self.settings.get("extract_images", False)
             },
             "performance": self.stats.copy()
         }
@@ -711,6 +744,7 @@ class VectorStoreManager:
                         "processing_time": metadata.get("processing_time", 0),
                         "database_size_mb": db_size_mb,
                         "cache_stats": metadata.get("cache_stats", {}),
+                        "settings_used": metadata.get("settings_used", {})
                     }
 
                     databases.append(db_info)
@@ -733,3 +767,12 @@ class VectorStoreManager:
         if cuda.is_available():
             cuda.empty_cache()
         logger.info("✓ Cleanup completed")
+
+    def update_settings(self, new_settings: Dict[str, Any]):
+        """Update settings at runtime."""
+        self.settings.update(new_settings)
+        logger.info(f"Updated {len(new_settings)} settings")
+
+        # Reload settings manager
+        settings_manager = get_settings(reload=True)
+        self.settings = load_component_settings("VectorStoreManager", new_settings)

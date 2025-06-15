@@ -1,3 +1,9 @@
+#!/usr/bin/env python3
+"""
+Updated DocumentProcessor with SettingsManager integration
+Now loads settings from settings.json with intelligent defaults
+"""
+
 import os
 import re
 import datetime
@@ -30,6 +36,7 @@ except ImportError:
     TRANSLATION_AVAILABLE = False
 
 from src.data_access.UploadedFileMimic import UploadedFileMimic
+from src.core.SettingsManager import load_component_settings
 
 # Suppress warnings
 warnings.filterwarnings("ignore", message="CropBox missing")
@@ -39,24 +46,26 @@ logger = logging.getLogger(__name__)
 
 
 class DocumentProcessor:
-    """High-performance document processor for Dutch/English user manuals."""
+    """High-performance document processor with settings.json integration."""
 
-    def __init__(self, settings=None):
-        defaults = {
-            "chunk_size": 1024,
-            "chunk_overlap": 200,
-            "nr_of_workers": 4,
-            "include_tables": True,
-            "include_images": True,
-            "include_headers": True,
-            "auto_detect_language": True,
-            "clean_text": True,
-            "quality_threshold": 0.7,
-        }
+    def __init__(self, custom_settings: Optional[Dict[str, Any]] = None):
+        """
+        Initialize DocumentProcessor with settings from settings.json + custom overrides.
 
-        self.settings = {**defaults, **(settings or {})}
+        Args:
+            custom_settings: Optional custom settings to override defaults/JSON settings
+        """
+        # Load settings using the settings manager
+        self.settings = load_component_settings("DocumentProcessor", custom_settings)
 
-        # Initialize text splitter
+        logger.info(f"DocumentProcessor initialized:")
+        logger.info(f"  Chunk size: {self.settings['chunk_size']}")
+        logger.info(f"  Include tables: {self.settings['include_tables']}")
+        logger.info(f"  Include images: {self.settings['include_images']}")
+        logger.info(f"  Extract image text: {self.settings.get('extract_image_text', False)}")
+        logger.info(f"  Quality threshold: {self.settings['quality_threshold']}")
+
+        # Initialize text splitter with settings
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=self.settings["chunk_size"],
             chunk_overlap=self.settings["chunk_overlap"],
@@ -78,7 +87,9 @@ class DocumentProcessor:
         try:
             # Validate PDF file first
             pdf_content = pdf_file.read()
-            if len(pdf_content) < 100:
+            min_size = self.settings.get("min_content_length", 100)
+
+            if len(pdf_content) < min_size:
                 raise ValueError(f"PDF file {pdf_file.name} is too small or empty")
 
             # Check if it's a valid PDF
@@ -86,29 +97,33 @@ class DocumentProcessor:
                 raise ValueError(f"File {pdf_file.name} does not appear to be a valid PDF")
 
             with BytesIO(pdf_content) as pdf_stream:
-                # Try fast strategy first
-                strategy = "fast"
+                # Try strategy based on settings
+                strategy = self.settings.get("ocr_strategy", "auto")
+                if strategy == "auto":
+                    strategy = self._determine_strategy(pdf_stream)
+
                 metadata["strategy_used"] = strategy
 
                 try:
-                    # Extract content with fast strategy
+                    # Extract content with selected strategy
                     elements = self._extract_content(pdf_stream, strategy)
 
-                    # If we get very little content, try hi_res
+                    # If we get very little content, try alternative strategy
                     text_content = " ".join(getattr(el, 'text', '') for el in elements)
-                    if len(text_content.strip()) < 50:
-                        logger.info(f"Fast strategy yielded little content for {pdf_file.name}, trying hi_res")
-                        strategy = "hi_res"
-                        metadata["strategy_used"] = strategy
-                        elements = self._extract_content(pdf_stream, strategy)
+                    if len(text_content.strip()) < min_size:
+                        logger.info(
+                            f"Strategy {strategy} yielded little content for {pdf_file.name}, trying alternative")
+                        alt_strategy = "hi_res" if strategy == "fast" else "fast"
+                        metadata["strategy_used"] = f"fallback_{alt_strategy}"
+                        elements = self._extract_content(pdf_stream, alt_strategy)
 
                 except Exception as e:
                     logger.warning(f"Strategy {strategy} failed for {pdf_file.name}: {e}")
                     # Try the other strategy
                     try:
-                        strategy = "fast" if strategy == "hi_res" else "hi_res"
-                        metadata["strategy_used"] = f"fallback_{strategy}"
-                        elements = self._extract_content(pdf_stream, strategy)
+                        alt_strategy = "fast" if strategy == "hi_res" else "hi_res"
+                        metadata["strategy_used"] = f"fallback_{alt_strategy}"
+                        elements = self._extract_content(pdf_stream, alt_strategy)
                     except Exception as e2:
                         logger.error(f"Both strategies failed for {pdf_file.name}: {e2}")
                         # Return minimal result to avoid complete failure
@@ -122,18 +137,20 @@ class DocumentProcessor:
                 # Process elements
                 processed = self._process_elements(elements)
 
-                # Detect language
-                language = self._detect_language(processed["text"])
+                # Detect language if enabled
+                language = "unknown"
+                if self.settings.get("auto_detect_language", True):
+                    language = self._detect_language(processed["text"])
                 metadata["detected_language"] = language
 
                 # Apply language-specific cleaning
-                if language in ["nl", "en"]:
+                if self.settings.get("clean_text", True) and language in ["nl", "en"]:
                     processed["text"] = self._clean_text_language_specific(processed["text"], language)
 
                 # Combine all content
                 final_text = self._combine_content(processed)
 
-                if len(final_text.strip()) < 50:
+                if len(final_text.strip()) < min_size:
                     logger.warning(f"Very little content extracted from {pdf_file.name}")
                     final_text = f"Minimal content extracted from {pdf_file.name}. File may be image-based or protected."
 
@@ -156,7 +173,10 @@ class DocumentProcessor:
             }
 
     def _determine_strategy(self, pdf_stream: BytesIO) -> str:
-        """Determine optimal processing strategy."""
+        """Determine optimal processing strategy based on settings and content."""
+        if not self.settings.get("strategy_auto_selection", True):
+            return self.settings.get("ocr_strategy", "fast")
+
         pdf_stream.seek(0)
 
         try:
@@ -182,32 +202,32 @@ class DocumentProcessor:
             return "fast"  # Fallback
 
     def _extract_content(self, pdf_stream: BytesIO, strategy: str) -> List[Any]:
-        """Extract content using specified strategy with better error handling."""
+        """Extract content using specified strategy with settings-based parameters."""
         pdf_stream.seek(0)
 
         base_params = {
-            "extract_images": self.settings["include_images"],
-            "infer_table_structure": self.settings["include_tables"],
+            "extract_images": self.settings.get("include_images", True),
+            "infer_table_structure": self.settings.get("include_tables", True),
             "include_page_breaks": True,
-            "extract_image_block_types": ["Image", "Table"],
-            "extract_image_block_to_payload": False,  # Avoid payload issues
+            "extract_image_block_types": self.settings.get("extract_image_block_types", ["Image", "Table"]),
+            "extract_image_block_to_payload": False,
         }
 
         if strategy == "hi_res":
             strategy_params = {
                 "strategy": "hi_res",
-                "hi_res_model_name": "yolox",
+                "hi_res_model_name": self.settings.get("hi_res_model_name", "yolox"),
                 "chunking_strategy": "by_title",
-                "max_characters": 2000,  # Smaller chunks for better structure
-                "new_after_n_chars": 1800,
+                "max_characters": self.settings.get("chunk_size", 2000),
+                "new_after_n_chars": int(self.settings.get("chunk_size", 2000) * 0.9),
                 "combine_text_under_n_chars": 100,
-                "multipage_sections": True,  # Better handling of sections
+                "multipage_sections": True,
             }
         else:
             strategy_params = {
                 "strategy": "fast",
-                "max_characters": 2000,  # Smaller chunks
-                "new_after_n_chars": 1800,
+                "max_characters": self.settings.get("chunk_size", 2000),
+                "new_after_n_chars": int(self.settings.get("chunk_size", 2000) * 0.9),
                 "combine_text_under_n_chars": 200,
                 "multipage_sections": True,
             }
@@ -239,7 +259,7 @@ class DocumentProcessor:
                 raise
 
     def _process_elements(self, elements: List[Any]) -> Dict[str, Any]:
-        """Process extracted elements into structured content with better organization."""
+        """Process extracted elements into structured content with settings-based filtering."""
         content = {"text_elements": [], "tables": [], "images": [], "headers": [], "figures": []}
 
         current_section = ""
@@ -253,28 +273,27 @@ class DocumentProcessor:
             if not element_text:
                 continue
 
-            # Clean text
-            if self.settings["clean_text"]:
+            # Clean text if enabled in settings
+            if self.settings.get("clean_text", True):
                 element_text = self._clean_text(element_text)
 
-            # Categorize elements with better logic
+            # Categorize elements with settings-based inclusion
             element_type = type(element).__name__
 
             if isinstance(element, (Title, Header)):
-                if self.settings["include_headers"] and len(element_text) > 2:
-                    # Clean header text
-                    clean_header = re.sub(r'^#+\s*', '', element_text)  # Remove markdown headers
-                    clean_header = re.sub(r'^\d+\.?\s*', '', clean_header)  # Remove numbering
+                if self.settings.get("include_headers", True) and len(element_text) > 2:
+                    clean_header = re.sub(r'^#+\s*', '', element_text)
+                    clean_header = re.sub(r'^\d+\.?\s*', '', clean_header)
                     if len(clean_header.strip()) > 2:
                         content["headers"].append(clean_header.strip())
                         current_section = clean_header.strip()
 
-            elif isinstance(element, Table) and self.settings["include_tables"]:
+            elif isinstance(element, Table) and self.settings.get("include_tables", True):
                 table_content = self._format_table_enhanced(element, current_section)
                 if table_content and len(table_content.strip()) > 10:
                     content["tables"].append(table_content)
 
-            elif isinstance(element, Image) and self.settings["include_images"]:
+            elif isinstance(element, Image) and self.settings.get("include_images", True):
                 image_content = self._format_image_enhanced(element, current_section)
                 if image_content:
                     content["images"].append(image_content)
@@ -297,13 +316,17 @@ class DocumentProcessor:
         # Combine all content with better structure
         all_text = []
 
-        # Add headers and text in order
-        current_section = ""
-        for text_elem in content["text_elements"]:
-            if text_elem["section"] != current_section and text_elem["section"]:
-                all_text.append(f"\n## {text_elem['section']}\n")
-                current_section = text_elem["section"]
-            all_text.append(text_elem["text"])
+        # Add headers and text in order if header inclusion is enabled
+        if self.settings.get("include_headers", True):
+            current_section = ""
+            for text_elem in content["text_elements"]:
+                if text_elem["section"] != current_section and text_elem["section"]:
+                    all_text.append(f"\n## {text_elem['section']}\n")
+                    current_section = text_elem["section"]
+                all_text.append(text_elem["text"])
+        else:
+            # Just add text without section headers
+            all_text = [elem["text"] for elem in content["text_elements"]]
 
         content["text"] = "\n".join(all_text)
         return content
@@ -352,15 +375,16 @@ class DocumentProcessor:
         return text
 
     def _detect_language(self, text: str) -> str:
-        """Detect document language."""
-        if not self.settings["auto_detect_language"] or not text:
+        """Detect document language using settings preferences."""
+        if not text:
             return "unknown"
 
-        # Use langdetect if available
-        if LANGDETECT_AVAILABLE:
+        # Use langdetect if available and enabled
+        if LANGDETECT_AVAILABLE and self.settings.get("auto_detect_language", True):
             try:
                 detected = detect(text[:1000])
-                return detected if detected in ['nl', 'en'] else "unknown"
+                supported_languages = self.settings.get("supported_languages", ["nl", "en"])
+                return detected if detected in supported_languages else "unknown"
             except:
                 pass
 
@@ -414,7 +438,7 @@ class DocumentProcessor:
         return enhanced
 
     def _format_table_enhanced(self, table: Table, section: str = "") -> str:
-        """Enhanced table formatting with better structure."""
+        """Enhanced table formatting with settings-based configuration."""
         if not hasattr(table, 'text') or not table.text:
             return ""
 
@@ -424,8 +448,9 @@ class DocumentProcessor:
                 table_header += f" ({section})"
             table_header += ":\n"
 
-            # Try to parse HTML table if available
-            if hasattr(table.metadata, 'text_as_html') and table.metadata.text_as_html:
+            # Try to parse HTML table if available and table parsing is enabled
+            if (self.settings.get("pdf_infer_table_structure", True) and
+                    hasattr(table.metadata, 'text_as_html') and table.metadata.text_as_html):
                 try:
                     structured_table = self._parse_html_table_enhanced(table.metadata.text_as_html)
                     if structured_table:
@@ -451,7 +476,7 @@ class DocumentProcessor:
             return f"\n### 📊 Tabel:\n{table.text}\n"
 
     def _format_image_enhanced(self, image: Image, section: str = "") -> str:
-        """Enhanced image formatting with better context."""
+        """Enhanced image formatting with settings-based configuration."""
         image_header = f"\n### 🖼️ Afbeelding"
         if section:
             image_header += f" ({section})"
@@ -527,23 +552,23 @@ class DocumentProcessor:
             return "\n".join(f"  {line}" for line in lines)
 
     def _combine_content(self, processed: Dict[str, Any]) -> str:
-        """Combine all processed content with enhanced structure."""
+        """Combine all processed content with settings-based inclusion."""
         content_parts = []
 
         # Add main text first
         if processed.get("text"):
             content_parts.append(processed["text"])
 
-        # Add tables with clear separation
-        if self.settings["include_tables"] and processed.get("tables"):
+        # Add tables with clear separation if enabled
+        if self.settings.get("include_tables", True) and processed.get("tables"):
             content_parts.extend(processed["tables"])
 
-        # Add figure references
+        # Add figure references if enabled
         if processed.get("figures"):
             content_parts.extend(processed["figures"])
 
-        # Add images
-        if self.settings["include_images"] and processed.get("images"):
+        # Add images if enabled
+        if self.settings.get("include_images", True) and processed.get("images"):
             content_parts.extend(processed["images"])
 
         # Join with proper spacing and clean up
@@ -554,3 +579,94 @@ class DocumentProcessor:
         combined = re.sub(r'[ \t]+', ' ', combined)  # Normalize spaces
 
         return combined.strip()
+
+    def translate_to_english(self, text: str, source_language: str) -> str:
+        """Translate text to English if translation is enabled and available."""
+        if not self.settings.get("auto_translate", True):
+            return text
+
+        if not TRANSLATION_AVAILABLE:
+            logger.warning("Translation requested but argostranslate not available")
+            return text
+
+        try:
+            # Simple translation implementation
+            # In a real implementation, you'd use the actual argostranslate API
+            logger.info(f"Translation from {source_language} to English requested")
+            return text  # Placeholder - implement actual translation
+        except Exception as e:
+            logger.error(f"Translation failed: {e}")
+            return text
+
+    def prepare_documents_for_embedding(self, documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Prepare documents for embedding using settings configuration."""
+        chunks = []
+
+        for doc in documents:
+            text = doc.get("text", "")
+            metadata = doc.get("metadata", {})
+
+            min_length = self.settings.get("min_content_length", 100)
+            if not text or len(text.strip()) < min_length:
+                continue
+
+            # Create chunks using text splitter
+            chunk_texts = self.text_splitter.split_text(text)
+
+            for i, chunk_text in enumerate(chunk_texts):
+                if len(chunk_text.strip()) < 50:
+                    continue
+
+                chunk_metadata = metadata.copy()
+                chunk_metadata.update({
+                    "chunk_id": i,
+                    "chunk_count": len(chunk_texts),
+                    "chunk_length": len(chunk_text),
+                })
+
+                chunks.append({
+                    "text": chunk_text,
+                    "metadata": chunk_metadata
+                })
+
+        return chunks
+
+    def create_chunks_from_text(self, text: str, metadata: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Create chunks from text using settings configuration."""
+        min_length = self.settings.get("min_content_length", 100)
+        if not text or len(text.strip()) < min_length:
+            return []
+
+        chunk_texts = self.text_splitter.split_text(text)
+        chunks = []
+
+        for i, chunk_text in enumerate(chunk_texts):
+            if len(chunk_text.strip()) < 50:
+                continue
+
+            chunk_metadata = metadata.copy()
+            chunk_metadata.update({
+                "chunk_id": i,
+                "chunk_count": len(chunk_texts),
+                "chunk_length": len(chunk_text),
+            })
+
+            chunks.append({
+                "text": chunk_text,
+                "metadata": chunk_metadata
+            })
+
+        return chunks
+
+    def update_settings(self, new_settings: Dict[str, Any]):
+        """Update settings at runtime."""
+        self.settings.update(new_settings)
+        logger.info(f"DocumentProcessor: Updated {len(new_settings)} settings")
+
+        # Recreate text splitter if chunk settings changed
+        if any(key in new_settings for key in ["chunk_size", "chunk_overlap"]):
+            self.text_splitter = RecursiveCharacterTextSplitter(
+                chunk_size=self.settings["chunk_size"],
+                chunk_overlap=self.settings["chunk_overlap"],
+                separators=["\n\n\n", "\n\n", "\n# ", "\n## ", "\n", ". ", "! ", "? ", " ", ""]
+            )
