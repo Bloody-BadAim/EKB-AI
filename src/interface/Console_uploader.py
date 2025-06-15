@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 from io import BytesIO
 import datetime
-
+import torch
 # Voeg de projectroot toe aan sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
 sys.path.insert(0, PROJECT_ROOT)
@@ -12,7 +12,80 @@ from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.FileHandler import FileHandler
 from src.core.VectorStoreManager import VectorStoreManager
+from src.core.VectorStoreManager import CLIPEmbeddingsWrapper
+from transformers import CLIPProcessor, CLIPModel, CLIPTokenizer
+from PIL import Image as PILImage
+import base64
 
+clip_model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
+clip_processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
+clip_tokenizer = CLIPTokenizer.from_pretrained("openai/clip-vit-base-patch32")
+
+def image_base64_to_embedding(image_base64: str):
+    try:
+        if image_base64.startswith("data:image"):
+            image_base64 = image_base64.split(",")[1]
+        image_data = base64.b64decode(image_base64)
+        image = PILImage.open(BytesIO(image_data)).convert("RGB")
+        inputs = clip_processor(images=image, return_tensors="pt")
+        with torch.no_grad():
+            image_features = clip_model.get_image_features(**inputs)
+        embedding = image_features[0].cpu().numpy().astype("float32")
+        return embedding
+    except Exception as e:
+        print(f"Error creating embedding: {e}")
+        return None
+
+def truncate_context(text, max_tokens=75):
+    tokens = clip_tokenizer.encode(text, add_special_tokens=False)
+    tokens = tokens[:max_tokens]
+    truncated_text = clip_tokenizer.decode(tokens)
+    # Controleer na decoderen of het niet alsnog te lang is
+    final_tokens = clip_tokenizer.encode(truncated_text, add_special_tokens=False)
+    if len(final_tokens) > max_tokens:
+        final_tokens = final_tokens[:max_tokens]
+        truncated_text = clip_tokenizer.decode(final_tokens)
+    return truncated_text
+
+
+def process_and_store_images_from_pdf(pdf_path, settings, page_texts):
+    processor = DocumentProcessor(settings)
+    extracted_images = processor.extract_images(pdf_path)
+    if not extracted_images:
+        print("No images extracted.")
+        return
+
+    from langchain_community.vectorstores import FAISS
+    from langchain.schema import Document
+    import os
+
+    docs = []
+    embeddings = []
+    for i, image_info in enumerate(extracted_images):
+        image_base64 = getattr(image_info.metadata, "image_base64", "")
+        if not image_base64:
+            continue
+        page_number = getattr(image_info.metadata, "page_number", None)
+        context_text = page_texts.get(page_number, "")
+        context_text = truncate_context(context_text, 75)
+        embedding = image_base64_to_embedding(image_base64)
+        if embedding is not None:
+            doc = Document(
+                page_content=context_text,
+                metadata={
+                    "page_number": page_number,
+                    "file_name": getattr(image_info.metadata, "file_name", os.path.basename(pdf_path)),
+                    "image_base64": image_base64
+                }
+            )
+            docs.append(doc)
+            embeddings.append(embedding)
+    if docs and embeddings:
+        embedding_wrapper = CLIPEmbeddingsWrapper(clip_model, clip_processor)
+        faiss_save_path = f"{os.path.splitext(os.path.basename(pdf_path))[0]}_faiss_image_index"
+        vectorstore = FAISS.from_documents(docs, embedding_wrapper)
+        vectorstore.save_local(faiss_save_path)
+        print(f"FAISS image vectorstore opgeslagen in: {faiss_save_path}")
 
 def get_home_directory():
     """Returns the home directory of the current user."""
@@ -119,10 +192,15 @@ def process_all_pdfs_in_directory():
         combined = combine_extracted_data(settings, tables, texts)
         combined_translated = translate_text_to_english(settings, combined)
         chunks = create_chunks_from_text(settings, combined_translated, pdf_file)
-
-        # Verwerk afbeeldingen met context
-        print("\nProcessing images with context...")
-        DocumentProcessor.process_images_with_context(chunks, context=2)
+        # Maak een mapping van paginanummer naar tekst
+        page_texts = {}
+        for chunk in chunks:
+            page_number = chunk.metadata.get("page_number")
+            if page_number is not None:
+                page_texts[page_number] = chunk.page_content
+        # Verwerk en sla image-embeddings op
+        print("\nProcessing and storing image embeddings...")
+        process_and_store_images_from_pdf(pdf_file, settings, page_texts)
 
 
 if __name__ == "__main__":

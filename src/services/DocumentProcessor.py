@@ -12,6 +12,7 @@ import base64
 from unstructured.documents.elements import Table, CompositeElement, NarrativeText
 from unstructured.documents.elements import Image as DocImage
 from IPython.display import display, Image as IPyImage
+from langchain.schema import Document
 
 from concurrent.futures import ProcessPoolExecutor
 from langchain.text_splitter import RecursiveCharacterTextSplitter
@@ -175,7 +176,7 @@ class DocumentProcessor:
             updated_chunk = f"File: {file_name}\nLast Updated: {last_updated}\n{chunk}"
             updated_chunks.append(updated_chunk)
 
-        return updated_chunks
+        return [Document(page_content=chunk, metadata={"page_number": i + 1}) for i, chunk in enumerate(updated_chunks)]
 
     def remove_patterns(self, text: str, nr_patterns: int = 4) -> str:
         """Remove unnecessary patterns from text."""
