@@ -15,14 +15,14 @@ class TestDocumentProcessor(unittest.TestCase):
 
     def test_extract_chunks(self):
         # Test chunk extraction
-        chunks = self.processor.extract_chunks_with_unstructured(self.pdf_file)
+        chunks = self.processor._extract_chunks_with_unstructured(self.pdf_file)
         self.assertIsInstance(chunks, list, "Chunks should be a list")
         self.assertGreater(len(chunks), 0, "Chunks should not be empty")
 
     def test_separate_chunks(self):
         # Test separating chunks into text, tables, and images
-        chunks = self.processor.extract_chunks_with_unstructured(self.pdf_file)
-        texts, tables, images = self.processor.separate_chunks(chunks)
+        chunks = self.processor._extract_chunks_with_unstructured(self.pdf_file)
+        texts, tables, images = self.processor._separate_chunks(chunks)
 
         self.assertIsInstance(texts, list, "Texts should be a list")
         self.assertIsInstance(tables, list, "Tables should be a list")

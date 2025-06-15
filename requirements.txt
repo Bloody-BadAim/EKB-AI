@@ -266,3 +266,18 @@ xlrd==0.7.1
 xlwt==0.7.2
 yarl==1.18.3
 zstandard==0.23.0
+
+
+# Enhanced processing
+unstructured[all-docs]==0.17.2
+langdetect==1.0.9
+argostranslate==1.9.6
+
+# Performance optimizations
+faiss-cpu==1.10.0  # or faiss-gpu for GPU acceleration
+scikit-learn==1.6.1
+
+# Optional enhancements
+beautifulsoup4==4.13.4  # For better table parsing
+Pillow==11.1.0  # For image processing
+pytesseract==0.3.13  # For OCR support

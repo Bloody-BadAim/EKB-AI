@@ -1,894 +1,659 @@
-# -*- coding: utf-8 -*-
-"""
-Created on Fri Jan 24 11:24:34 2025
-
-@author: JasperV
-"""
-
 import os
-import re
 import gc
 import json
-import pickle
 import datetime
-import shutil
-import streamlit as st
+import hashlib
+import pickle
+import time
 from pathlib import Path
+from typing import List, Dict, Any, Optional, Set
+import logging
+import numpy as np
+from tqdm import tqdm
+
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
-from concurrent.futures import ProcessPoolExecutor, as_completed, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from torch import cuda
-from tqdm import tqdm
-from typing import List, Dict, Any, Optional, Union, Set, Tuple
+import torch
+from sklearn.metrics.pairwise import cosine_similarity
 
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.UploadedFileMimic import UploadedFileMimic
-from src.data_access.FileHandler import FileHandler
+
+logger = logging.getLogger(__name__)
 
 
 class VectorStoreManager:
-    """
-    Manages vector stores for RAG pipelines.
-    
-    This class handles the creation, loading, deletion, and updating of vector stores
-    using FAISS as the backend. It processes PDF files to extract text, tables, and images,
-    creates embeddings, and stores them in a searchable format.
-    """
+    """High-performance VectorStore manager for Dutch/English user manuals."""
 
     def __init__(self, settings=None):
         # Default settings
-        self.default_settings = {
+        defaults = {
             "embeddings_model_path": "sentence-transformers/all-MiniLM-L6-v2",
             "database_directory": "pdf--faiss-databases",
             "device": "cuda" if cuda.is_available() else "cpu",
-            "batch_size": 32,
-            "normalize_embeddings": True,
-            "max_workers": 4,
+            "batch_size": 128,
+            "max_workers": min(8, os.cpu_count()),
+            "enable_caching": True,
+            "cache_directory": "cache",
+            "enable_deduplication": True,
+            "similarity_threshold": 0.95,
+            "quality_threshold": 0.7,
         }
 
-        # If custom settings are provided, update the default settings
-        if settings is not None:
-            self.settings = {**self.default_settings, **settings}
-        else:
-            self.settings = self.default_settings
-            
-        # Initialize dependencies
+        self.settings = {**defaults, **(settings or {})}
+
+        # Initialize document processor
         self.document_processor = DocumentProcessor(settings)
-        self.file_handler = FileHandler()
-        
-        # Make sure the database directory exists
-        os.makedirs(self.settings["database_directory"], exist_ok=True)
+        self._setup_directories()
+
+        # Performance tracking and caching
+        self._embeddings_model = None
+        self._embedding_cache = {}
+        self.stats = {"cache_hits": 0, "cache_misses": 0, "processing_time": 0}
+
+    def _setup_directories(self):
+        """Setup required directories."""
+        for dir_path in [self.settings["database_directory"], self.settings["cache_directory"]]:
+            os.makedirs(dir_path, exist_ok=True)
 
     def get_embeddings_model(self) -> HuggingFaceEmbeddings:
-        """
-        Initialize and return the embeddings model.
-        
-        Returns:
-            Initialized HuggingFaceEmbeddings instance
-        """
-        return HuggingFaceEmbeddings(
-            model_name=self.settings["embeddings_model_path"],
-            model_kwargs={"device": self.settings["device"]},
-            encode_kwargs={
+        """Get cached embeddings model with GPU optimizations."""
+        if self._embeddings_model is None:
+            model_kwargs = {"device": self.settings["device"]}
+
+            # Only add GPU optimizations if CUDA is available and working
+            if self.settings["device"] == "cuda" and cuda.is_available():
+                try:
+                    # Enable tensor core optimizations
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                    torch.backends.cudnn.allow_tf32 = True
+                except:
+                    pass  # Ignore if not supported
+
+            # Simple encode kwargs to avoid conflicts
+            encode_kwargs = {
                 "batch_size": self.settings["batch_size"],
-                "normalize_embeddings": self.settings["normalize_embeddings"]
+                "normalize_embeddings": True,
             }
-        )
 
-    def create_vectorstore(self, name: str, pdf_files: List[UploadedFileMimic], 
-                          category: str = "default") -> str:
-        """
-        Process PDF files and create a vector store.
-        
-        Args:
-            name: Name for the vector store
-            pdf_files: List of PDF files to process
-            category: Category to organize vector stores (defaults to "default")
-            
-        Returns:
-            Path to the created vector store
-        """
-        print(f"Creating vector store: {name}")
-        
-        # Format database name with timestamp and model info
-        db_name = self._format_db_name(name)
-        
-        # Create database path
-        category_path = os.path.join(self.settings["database_directory"], category)
-        os.makedirs(category_path, exist_ok=True)
-        db_path = os.path.join(category_path, db_name)
-        
-        # Check if database already exists
-        if os.path.exists(db_path):
-            print(f"Database {db_path} already exists. Will update it with new files.")
-            
-            # Get names of files already in the database
-            existing_files = self._get_processed_files(db_path)
-            
-            # Filter out files that are already in the database
-            new_files = [f for f in pdf_files if f.name not in existing_files]
-            
-            if not new_files:
-                print("All files are already in the database. No new files to process.")
-                return db_path
-            
-            # Load existing database
-            vector_store = self.load_vectorstore(db_path)
-            
-            # Process new files
-            return self._process_files_and_update_vectorstore(new_files, vector_store, db_path)
-        else:
-            # Create new database
-            return self._process_files_and_create_vectorstore(pdf_files, db_path)
-    
-    def _format_db_name(self, name: str) -> str:
-        """
-        Format the database name with timestamp and model info.
-        
-        Args:
-            name: Base name for the database
-            
-        Returns:
-            Formatted database name
-        """
-        # Clean name for filesystem
-        name = re.sub(r'[^\w\-\.]', '_', name)
-        
-        # Add date
-        date_str = datetime.datetime.now().strftime("%Y-%m-%d")
-        
-        # Add model info (simplified name)
-        model_name = self.settings["embeddings_model_path"].split('/')[-1]
-        
-        return f"{name}_{date_str}_{model_name}"
-    
-    def _get_processed_files(self, db_path: str) -> Set[str]:
-        """
-        Get names of files that are already processed in the database.
-        
-        Args:
-            db_path: Path to the vector store
-            
-        Returns:
-            Set of processed file names
-        """
-        metadata_path = os.path.join(db_path, "metadata.json")
-        if os.path.exists(metadata_path):
-            with open(metadata_path, 'r') as f:
-                metadata = json.load(f)
-                return set(metadata.get("processed_files", []))
-        return set()
-    
-    def _update_processed_files(self, db_path: str, file_names: List[str]) -> None:
-        """
-        Update the metadata of processed files.
-        
-        Args:
-            db_path: Path to the vector store
-            file_names: Names of processed files to add
-        """
-        metadata_path = os.path.join(db_path, "metadata.json")
-        metadata = {}
-        
-        if os.path.exists(metadata_path):
-            with open(metadata_path, 'r') as f:
-                metadata = json.load(f)
-        
-        processed_files = set(metadata.get("processed_files", []))
-        processed_files.update(file_names)
-        
-        metadata["processed_files"] = list(processed_files)
-        metadata["last_updated"] = datetime.datetime.now().isoformat()
-        
-        with open(metadata_path, 'w') as f:
-            json.dump(metadata, f, indent=2)
-    
-    def _process_files_and_create_vectorstore(self, pdf_files: List[UploadedFileMimic], 
-                                             db_path: str) -> str:
-        """
-        Process PDF files and create a new vector store.
-        
-        Args:
-            pdf_files: List of PDF files to process
-            db_path: Path where to save the vector store
-            
-        Returns:
-            Path to the created vector store
-        """
-        # Process PDFs
-        processed_results = self.document_processor.process_multiple_pdfs(pdf_files)
-        
-        # Prepare documents for embedding
-        chunked_docs = self.document_processor.prepare_documents_for_embedding(processed_results)
-        
-        # Initialize embeddings model
-        embeddings_model = self.get_embeddings_model()
-        
-        # Create vector store
-        documents = [
-            Document(page_content=chunk["text"], metadata=chunk["metadata"])
-            for chunk in chunked_docs
-        ]
-        
-        # Create vector store
-        if documents:
-            vector_store = FAISS.from_documents(documents, embeddings_model)
-            
-            # Save vector store
-            os.makedirs(db_path, exist_ok=True)
-            vector_store.save_local(db_path)
-            
-            # Save metadata
-            self._update_processed_files(db_path, [pdf.name for pdf in pdf_files])
-            
-            print(f"Vector store created with {len(documents)} chunks at {db_path}")
-            return db_path
-        else:
-            print("No documents to process.")
-            return ""
-    
-    def _process_files_and_update_vectorstore(self, pdf_files: List[UploadedFileMimic], 
-                                             vector_store: FAISS, db_path: str) -> str:
-        """
-        Process PDF files and update an existing vector store.
-        
-        Args:
-            pdf_files: List of PDF files to process
-            vector_store: Existing vector store to update
-            db_path: Path where to save the updated vector store
-            
-        Returns:
-            Path to the updated vector store
-        """
-        # Process PDFs
-        processed_results = self.document_processor.process_multiple_pdfs(pdf_files)
-        
-        # Prepare documents for embedding
-        chunked_docs = self.document_processor.prepare_documents_for_embedding(processed_results)
-        
-        # Create documents
-        documents = [
-            Document(page_content=chunk["text"], metadata=chunk["metadata"])
-            for chunk in chunked_docs
-        ]
-        
-        # Update vector store
-        if documents:
-            vector_store.add_documents(documents)
-            
-            # Save vector store
-            vector_store.save_local(db_path)
-            
-            # Save metadata
-            self._update_processed_files(db_path, [pdf.name for pdf in pdf_files])
-            
-            print(f"Vector store updated with {len(documents)} new chunks at {db_path}")
-            return db_path
-        else:
-            print("No new documents to add.")
-            return db_path
+            try:
+                self._embeddings_model = HuggingFaceEmbeddings(
+                    model_name=self.settings["embeddings_model_path"],
+                    model_kwargs=model_kwargs,
+                    encode_kwargs=encode_kwargs
+                )
+                logger.info(f"✓ Embeddings model loaded on {self.settings['device']}")
+            except Exception as e:
+                # Fallback for maximum compatibility - minimal parameters
+                logger.warning(f"Initial model loading failed: {e}")
+                logger.info("Trying with minimal configuration...")
 
-    def load_vectorstore(self, path: str) -> Optional[FAISS]:
-        """
-        Load a vector store from disk.
-        
-        Args:
-            path: Path to the vector store
-            
-        Returns:
-            Loaded FAISS vector store or None if not found
-        """
-        if not os.path.exists(path):
-            print(f"Vector store not found at {path}")
-            return None
-        
-        try:
-            embeddings_model = self.get_embeddings_model()
-            vector_store = FAISS.load_local(path, embeddings_model, allow_dangerous_deserialization=True)
-            print(f"Vector store loaded from {path}")
-            return vector_store
-        except Exception as e:
-            print(f"Error loading vector store: {e}")
-            return None
-    
-    def delete_vectorstore(self, path: str) -> bool:
-        """
-        Delete a vector store.
-        
-        Args:
-            path: Path to the vector store
-            
-        Returns:
-            True if deleted successfully, False otherwise
-        """
-        if not os.path.exists(path):
-            print(f"Vector store not found at {path}")
-            return False
-        
-        try:
-            shutil.rmtree(path)
-            print(f"Vector store deleted: {path}")
-            return True
-        except Exception as e:
-            print(f"Error deleting vector store: {e}")
-            return False
-    
-    def list_vectorstores(self, category: str = None) -> List[Dict[str, Any]]:
-        """
-        List available vector stores.
-        
-        Args:
-            category: Optional category to filter by
-            
-        Returns:
-            List of vector store information dictionaries
-        """
-        stores = []
-        
-        base_dir = self.settings["database_directory"]
-        
-        if category:
-            categories = [category]
-        else:
-            # List all categories
-            categories = [d for d in os.listdir(base_dir) 
-                         if os.path.isdir(os.path.join(base_dir, d))]
-        
-        for cat in categories:
-            cat_path = os.path.join(base_dir, cat)
-            
-            # Skip if not a directory
-            if not os.path.isdir(cat_path):
-                continue
-                
-            for db_name in os.listdir(cat_path):
-                db_path = os.path.join(cat_path, db_name)
-                
-                # Skip if not a directory
-                if not os.path.isdir(db_path):
-                    continue
-                
-                # Get metadata
-                metadata_path = os.path.join(db_path, "metadata.json")
-                metadata = {}
-                if os.path.exists(metadata_path):
+                self._embeddings_model = HuggingFaceEmbeddings(
+                    model_name=self.settings["embeddings_model_path"],
+                    model_kwargs={"device": self.settings["device"]},
+                    encode_kwargs={"batch_size": 16}  # Very conservative batch size
+                )
+                logger.info(f"✓ Embeddings model loaded with minimal config on {self.settings['device']}")
+
+        return self._embeddings_model
+
+    def _get_cache_key(self, text: str) -> str:
+        """Generate cache key for text."""
+        return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+    def _cache_embeddings(self, texts: List[str]) -> np.ndarray:
+        """Get embeddings with intelligent caching."""
+        if not self.settings["enable_caching"]:
+            return self.get_embeddings_model().embed_documents(texts)
+
+        # Check cache for all texts
+        cached_embeddings = {}
+        texts_to_embed = []
+
+        for i, text in enumerate(texts):
+            cache_key = self._get_cache_key(text)
+
+            # Check memory cache
+            if cache_key in self._embedding_cache:
+                cached_embeddings[i] = self._embedding_cache[cache_key]
+                self.stats["cache_hits"] += 1
+            else:
+                # Check disk cache
+                cache_file = os.path.join(self.settings["cache_directory"], f"{cache_key}.pkl")
+                if os.path.exists(cache_file):
                     try:
-                        with open(metadata_path, 'r') as f:
-                            metadata = json.load(f)
+                        with open(cache_file, 'rb') as f:
+                            embedding = pickle.load(f)
+                            cached_embeddings[i] = embedding
+                            self._embedding_cache[cache_key] = embedding
+                            self.stats["cache_hits"] += 1
+                    except:
+                        texts_to_embed.append((i, text, cache_key))
+                        self.stats["cache_misses"] += 1
+                else:
+                    texts_to_embed.append((i, text, cache_key))
+                    self.stats["cache_misses"] += 1
+
+        # Embed non-cached texts in smaller batches to avoid issues
+        if texts_to_embed:
+            batch_texts = [text for _, text, _ in texts_to_embed]
+
+            try:
+                # Use simple embed_documents without extra parameters
+                batch_embeddings = self.get_embeddings_model().embed_documents(batch_texts)
+            except Exception as e:
+                logger.error(f"Embedding failed: {e}")
+                # Try with smaller batches
+                batch_embeddings = []
+                for text in batch_texts:
+                    try:
+                        emb = self.get_embeddings_model().embed_documents([text])
+                        batch_embeddings.extend(emb)
+                    except Exception as e2:
+                        logger.error(f"Single text embedding failed: {e2}")
+                        # Use zero vector as fallback
+                        batch_embeddings.append([0.0] * 384)  # Default embedding size
+
+            # Cache new embeddings
+            for j, (i, text, cache_key) in enumerate(texts_to_embed):
+                if j < len(batch_embeddings):
+                    embedding = np.array(batch_embeddings[j])
+                    cached_embeddings[i] = embedding
+
+                    # Save to cache
+                    self._embedding_cache[cache_key] = embedding
+                    cache_file = os.path.join(self.settings["cache_directory"], f"{cache_key}.pkl")
+                    try:
+                        with open(cache_file, 'wb') as f:
+                            pickle.dump(embedding, f)
                     except:
                         pass
-                
-                stores.append({
-                    "name": db_name,
-                    "category": cat,
-                    "path": db_path,
-                    "metadata": metadata,
-                    "last_modified": datetime.datetime.fromtimestamp(
-                        os.path.getmtime(db_path)
-                    ).isoformat()
-                })
-        
-        # Sort by last modified time, newest first
-        stores.sort(key=lambda x: x["last_modified"], reverse=True)
-        
-        return stores
-    
-    def query_vectorstore(self, path: str, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        """
-        Query a vector store.
-        
-        Args:
-            path: Path to the vector store
-            query: Query string
-            top_k: Number of results to return
-            
-        Returns:
-            List of query results with text and metadata
-        """
-        vector_store = self.load_vectorstore(path)
-        if not vector_store:
-            return []
-        
-        try:
-            # Perform the similarity search
-            docs_with_scores = vector_store.similarity_search_with_score(query, k=top_k)
-            
-            results = []
-            for doc, score in docs_with_scores:
-                results.append({
-                    "text": doc.page_content,
-                    "metadata": doc.metadata,
-                    "score": float(score)  # Convert to float for JSON serialization
-                })
-            
-            return results
-        except Exception as e:
-            print(f"Error querying vector store: {e}")
-            return []
-    
-    def merge_vectorstores(self, paths: List[str], output_name: str, 
-                          output_category: str = "merged") -> str:
-        """
-        Merge multiple vector stores into a new one.
-        
-        Args:
-            paths: List of paths to vector stores to merge
-            output_name: Name for the merged vector store
-            output_category: Category for the merged vector store
-            
-        Returns:
-            Path to the merged vector store
-        """
-        # Load all vector stores
-        vector_stores = [self.load_vectorstore(path) for path in paths]
-        vector_stores = [vs for vs in vector_stores if vs is not None]
-        
-        if not vector_stores:
-            print("No valid vector stores to merge")
-            return ""
-        
-        # Format database name with timestamp and model info
-        db_name = self._format_db_name(output_name)
-        
-        # Create database path
-        category_path = os.path.join(self.settings["database_directory"], output_category)
-        os.makedirs(category_path, exist_ok=True)
-        db_path = os.path.join(category_path, db_name)
-        
-        # Merge vector stores
-        print(f"Merging {len(vector_stores)} vector stores...")
-        
-        # Start with the first vector store
-        merged_vs = vector_stores[0]
-        
-        # Add documents from other vector stores
-        for i, vs in enumerate(vector_stores[1:], 1):
-            print(f"Merging vector store {i}/{len(vector_stores)-1}...")
-            
-            # Get all documents from the vector store
-            retriever = vs.as_retriever(search_kwargs={"k": 1000000})  # Get all documents
-            docs = retriever.get_relevant_documents("")  # Empty query to get all docs
-            
-            # Add documents to the merged vector store
-            merged_vs.add_documents(docs)
-        
-        # Save the merged vector store
-        os.makedirs(db_path, exist_ok=True)
-        merged_vs.save_local(db_path)
-        
-        # Save metadata
-        combined_files = []
-        for path in paths:
-            metadata_path = os.path.join(path, "metadata.json")
-            if os.path.exists(metadata_path):
-                try:
-                    with open(metadata_path, 'r') as f:
-                        metadata = json.load(f)
-                        combined_files.extend(metadata.get("processed_files", []))
-                except:
-                    pass
-        
-        self._update_processed_files(db_path, combined_files)
-        
-        print(f"Vector stores merged at {db_path}")
+
+        # Combine results in order
+        return np.array([cached_embeddings[i] for i in range(len(texts))])
+
+    def _deduplicate_chunks(self, chunks: List[Dict]) -> List[Dict]:
+        """Remove duplicates using text hash and semantic similarity."""
+        if not self.settings["enable_deduplication"] or len(chunks) < 2:
+            return chunks
+
+        # Step 1: Remove exact duplicates
+        seen_hashes = set()
+        unique_chunks = []
+        for chunk in chunks:
+            text_hash = hashlib.md5(chunk["text"].encode()).hexdigest()
+            if text_hash not in seen_hashes:
+                seen_hashes.add(text_hash)
+                unique_chunks.append(chunk)
+
+        # Step 2: Semantic deduplication for large sets
+        if len(unique_chunks) > 500:
+            texts = [chunk["text"] for chunk in unique_chunks]
+            embeddings = self._cache_embeddings(texts)
+            similarity_matrix = cosine_similarity(embeddings)
+
+            to_remove = set()
+            for i in range(len(unique_chunks)):
+                if i in to_remove:
+                    continue
+                for j in range(i + 1, len(unique_chunks)):
+                    if j in to_remove:
+                        continue
+                    if similarity_matrix[i][j] > self.settings["similarity_threshold"]:
+                        # Keep longer chunk
+                        if len(unique_chunks[i]["text"]) >= len(unique_chunks[j]["text"]):
+                            to_remove.add(j)
+                        else:
+                            to_remove.add(i)
+                            break
+
+            unique_chunks = [chunk for i, chunk in enumerate(unique_chunks) if i not in to_remove]
+
+        logger.info(f"Deduplication: {len(chunks)} → {len(unique_chunks)} chunks")
+        return unique_chunks
+
+    def create_vectorstore(self, name: str, pdf_files: List[UploadedFileMimic],
+                           category: str = "default") -> str:
+        """Create or update vectorstore with optimized processing."""
+        start_time = time.time()
+
+        # Validate PDFs only
+        pdf_files = [f for f in pdf_files if f.name.lower().endswith('.pdf')]
+        if not pdf_files:
+            raise ValueError("No PDF files provided")
+
+        # Setup paths
+        db_name = self._format_db_name(name)
+        db_path = os.path.join(self.settings["database_directory"], category, db_name)
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+
+        logger.info(f"Creating vectorstore: {name} ({len(pdf_files)} PDFs)")
+
+        # Check for incremental update
+        if os.path.exists(db_path):
+            existing_files = self._get_processed_files(db_path)
+            new_files = [f for f in pdf_files if f.name not in existing_files]
+            if not new_files:
+                logger.info("All files already processed")
+                return db_path
+            pdf_files = new_files
+            logger.info(f"Incremental update: {len(new_files)} new files")
+
+        # Process PDFs to chunks
+        chunks = self._process_files_to_chunks(pdf_files)
+        if not chunks:
+            raise ValueError("No chunks generated")
+
+        # Create or update vectorstore
+        documents = [Document(page_content=chunk["text"], metadata=chunk["metadata"])
+                     for chunk in chunks]
+
+        if os.path.exists(db_path):
+            # Update existing
+            vectorstore = FAISS.load_local(db_path, self.get_embeddings_model(),
+                                           allow_dangerous_deserialization=True)
+            vectorstore.add_documents(documents)
+        else:
+            # Create new
+            vectorstore = FAISS.from_documents(documents, self.get_embeddings_model())
+
+        # Save vectorstore and metadata
+        vectorstore.save_local(db_path)
+        self._save_metadata(db_path, pdf_files, chunks, start_time)
+
+        processing_time = time.time() - start_time
+        self.stats["processing_time"] += processing_time
+
+        # Calculate cache hit rate safely
+        total_cache_operations = self.stats["cache_hits"] + self.stats["cache_misses"]
+        cache_hit_rate = (
+                    self.stats["cache_hits"] / total_cache_operations * 100) if total_cache_operations > 0 else 0.0
+
+        logger.info(f"✅ Vectorstore created: {db_path}")
+        logger.info(f"📊 {len(chunks)} chunks, {processing_time:.2f}s")
+        logger.info(f"💾 Cache hit rate: {cache_hit_rate:.1f}%")
+
         return db_path
-    
-    def clean_up_gpu_memory(self) -> None:
-        """Clean up GPU memory by clearing PyTorch cache."""
-        if cuda.is_available():
-            cuda.empty_cache()
-        gc.collect()
 
-    def create_new_saved_vectorstore_streamlit(self, save_as: str, files: List[UploadedFileMimic],
-                                               department: str) -> None:
-        """Create a new vector store from uploaded files (Streamlit version)."""
-        progress_placeholder = st.empty()
+    def _process_files_to_chunks(self, pdf_files: List[UploadedFileMimic]) -> List[Dict]:
+        """Process PDFs to quality chunks with parallel processing."""
+        logger.info(f"Processing {len(pdf_files)} PDF files...")
 
-        existing_folder = self.check_existing_folder(department, save_as, self.settings["embeddings_model_path"])
-        if save_as:
-            save_as = self.prepare_save_as_name(save_as)
-            department_to_save = st.session_state.logged_in['department']
+        # Process PDFs with reduced parallelism for stability
+        max_workers = min(self.settings["max_workers"], len(pdf_files))
 
-            if files:
-                self.handle_existing_folder(existing_folder, save_as, files, progress_placeholder)
-            else:
-                st.write("No documents uploaded!")
-        else:
-            st.write("No new chatbot name given!")
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            future_to_file = {executor.submit(self.document_processor.process_pdf, pdf): pdf
+                              for pdf in pdf_files}
 
-    def prepare_save_as_name(self, save_as: str) -> str:
-        """Prepare save_as name by adding date and embeddings name."""
-        save_as = self.add_date_to_string(save_as)
-        save_as = self.add_embeddingsname_to_string(save_as, self.settings["embeddings_model_path"])
-        return save_as
+            processed_results = []
+            failed_files = []
 
-    def handle_existing_folder(self, existing_folder: str, save_as: str, files: List[UploadedFileMimic],
-                               progress_placeholder) -> None:
-        """Handle the case where the folder already exists and process the uploaded files."""
-        results = []
-        nr_file_processing = [0]
+            for future in as_completed(future_to_file):
+                pdf_file = future_to_file[future]
+                try:
+                    result = future.result(timeout=300)
+                    if result and result.get("text") and len(result["text"].strip()) > 50:
+                        processed_results.append(result)
+                        logger.info(f"✓ Successfully processed: {pdf_file.name}")
+                    else:
+                        failed_files.append(pdf_file.name)
+                        logger.warning(f"⚠ Minimal content from: {pdf_file.name}")
+                except Exception as e:
+                    failed_files.append(pdf_file.name)
+                    logger.error(f"❌ Failed to process {pdf_file.name}: {e}")
 
-        if existing_folder:
-            self.process_existing_folder(existing_folder, files, results, nr_file_processing, progress_placeholder)
-        else:
-            self.process_new_files(files)
+        if failed_files:
+            logger.warning(f"Failed to process {len(failed_files)} files: {', '.join(failed_files[:3])}" +
+                           (f" and {len(failed_files) - 3} more" if len(failed_files) > 3 else ""))
 
-    def process_existing_folder(self, existing_folder: str, files: List[UploadedFileMimic], results: List,
-                                nr_file_processing: List, progress_placeholder) -> None:
-        """Process the existing folder and update accordingly."""
-        results = self.load_vector_db(existing_folder, self.settings["embeddings_model_path"])
-        document_names_uploaded = self.get_unique_document_names_from_indexfile(f"{existing_folder}//index.pkl")
-        files_to_remove = [file for file in files if file.name in document_names_uploaded]
+        if not processed_results:
+            raise ValueError("No PDF files could be processed successfully. Check file formats and try again.")
 
-        for file_to_remove in files_to_remove:
-            files.remove(file_to_remove)
+        # Convert to chunks
+        all_chunks = []
+        for result in processed_results:
+            text = result.get("text", "")
+            metadata = result.get("metadata", {})
 
-        organized_files = self.file_handler.organize_files(files)
-        pdfs = self.file_handler.check_documents_streamlit(organized_files.get("pdf", []))
+            if not text or len(text.strip()) < 100:
+                continue
 
-        if st.session_state.uploaded["submitted_illegal_check"]:
-            self.update_folder_name(existing_folder, pdfs, nr_file_processing, progress_placeholder)
-
-    def update_folder_name(self, existing_folder: str, pdfs: List, nr_file_processing: List,
-                           progress_placeholder) -> None:
-        """Update the folder name with the current date and file processing information."""
-        pattern = r"\((\d+) of (\d+)\)"
-        match = re.search(pattern, existing_folder)
-        total_files = len(pdfs)
-        new_date = datetime.datetime.now().strftime("%d-%m-%Y")
-
-        if match:
-            nr_file_processing[0] = int(match.group(1))
-            total_files += nr_file_processing[0]
-
-        new_nr_of_nr = f"({nr_file_processing[0]} of {total_files})"
-        new_date_segment = f"___{new_date}___"
-        updated_folder_name = re.sub(r"\(\d+ of \d+\)", new_nr_of_nr, existing_folder)
-        updated_folder_name = re.sub(r"___\d{2}-\d{2}-\d{4}___", new_date_segment, updated_folder_name)
-
-        if os.path.exists(existing_folder):
-            os.rename(existing_folder, updated_folder_name)
-
-    def process_new_files(self, files: List[UploadedFileMimic]) -> None:
-        """Process new uploaded files."""
-        organized_files = self.file_handler.organize_files(files)
-        pdfs = self.file_handler.check_documents_streamlit(organized_files.get("pdf", []))
-        total_files = len(pdfs)
-        st.session_state.uploaded["organized_files"] = pdfs
-
-        embeddings_model_instance = HuggingFaceEmbeddings(model_name=self.settings["embeddings_model_path"])
-        self.process_files_in_executor(pdfs, embeddings_model_instance, total_files)
-
-    def process_files_in_executor(self, pdfs: List, embeddings_model_instance, total_files: int) -> None:
-        """Process files in a thread pool executor."""
-        with ThreadPoolExecutor(max_workers=self.settings["max_workers"]) as executor:
-            future_to_pdf = {}
-            for pdf in pdfs:
-                future = executor.submit(
-                    self.create_vectorstore_from_docs,
-                    [pdf],
-                    embeddings_model_instance=embeddings_model_instance,
-                    progress_placeholder=progress_placeholder,
-                    department_to_save=department_to_save,
-                    save_as=save_as,
-                    nr_file_processing=nr_file_processing,
-                    total_files=total_files,
-                    previous_vectorstore=results
-                )
-                future_to_pdf[future] = pdf
-                results = future.result()
-                del future
-                cuda.empty_cache()
-                gc.collect()
-        progress_placeholder.empty()
-        st.success("All files processed successfully.")
-
-    def create_new_saved_vectorstore(self, save_as: str, files: List[UploadedFileMimic], department: str) -> None:
-        """Create a new vector store from uploaded files (Non-Streamlit version)."""
-        existing_folder = self.check_existing_folder(department, save_as, self.settings["embeddings_model_path"])
-        if save_as:
-            save_as = self.add_date_to_string(save_as)
-            save_as = self.add_embeddingsname_to_string(save_as, self.settings["embeddings_model_path"])
-            department_to_save = department
-
-            if files:
-                results = []
-                nr_file_processing = [0]
-                if existing_folder:
-                    results = self.load_vector_db(existing_folder, self.settings["embeddings_model_path"])
-                    document_names_uploaded = self.get_unique_document_names_from_indexfile(
-                        f"{existing_folder}//index.pkl")
-                    files_to_remove = [file for file in files if file.name in document_names_uploaded]
-                    for file_to_remove in files_to_remove:
-                        files.remove(file_to_remove)
-                    organized_files = self.file_handler.organize_files(files)
-                    pdfs = self.file_handler.check_documents(organized_files.get("pdf", []))
-                    if existing_folder:
-                        pattern = r"\((\d+) of (\d+)\)"
-                        match = re.search(pattern, existing_folder)
-                        total_files = len(pdfs)
-                        new_date = datetime.datetime.now().strftime("%d-%m-%Y")
-                        if match:
-                            nr_file_processing = [int(match.group(1))]
-                            total_files += nr_file_processing[0]
-                        new_nr_of_nr = f"({nr_file_processing[0]} of {total_files})"
-                        new_date_segment = f"___{new_date}___"
-                        updated_folder_name = re.sub(r"\(\d+ of \d+\)", new_nr_of_nr, existing_folder)
-                        updated_folder_name = re.sub(r"___\d{2}-\d{2}-\d{4}___", new_date_segment, updated_folder_name)
-                        if os.path.exists(existing_folder):
-                            os.rename(existing_folder, updated_folder_name)
-                else:
-                    organized_files = self.file_handler.organize_files(uploaded_files=files)
-                    pdfs = self.file_handler.check_documents(organized_files.get("pdf", []))
-                    total_files = len(pdfs)
-
-                embeddings_model_instance = HuggingFaceEmbeddings(model_name=self.settings["embeddings_model_path"])
-                with ThreadPoolExecutor(max_workers=self.settings["max_workers"]) as executor:
-                    future_to_pdf = {}
-                    for pdf in pdfs:
-                        future = executor.submit(
-                            self.create_vectorstore_from_docs,
-                            [pdf],
-                            embeddings_model_instance=embeddings_model_instance,
-                            department_to_save=department_to_save,
-                            save_as=save_as,
-                            nr_file_processing=nr_file_processing,
-                            total_files=total_files,
-                            previous_vectorstore=results
-                        )
-                        future_to_pdf[future] = pdf
-                        results = future.result()
-                        del future
-                        cuda.empty_cache()
-                        gc.collect()
-                print("All files processed successfully.")
-            else:
-                print("No documents uploaded!")
-        else:
-            print("No new chatbot name given!")
-
-    def check_existing_folder(self, department: str, input_name: str, input_embeddings: str) -> Optional[str]:
-        """Check if a folder with the same name and embeddings exists."""
-        formatted_embeddings = input_embeddings.replace("/", "SLASH")
-        department_path = os.path.join(self.settings["database_directory"], department)
-        if not os.path.exists(department_path):
-            return None
-        folder_pattern = re.compile(r"\(.*?\)(.*?)___(.*?)___(.*?)$")
-        folders = [f for f in os.listdir(department_path) if os.path.isdir(os.path.join(department_path, f))]
-        for folder in folders:
-            match = folder_pattern.match(folder)
-            if match:
-                folder_name = match.group(1)
-                embeddings = match.group(3)
-                if folder_name == input_name and embeddings == formatted_embeddings:
-                    return os.path.join(department_path, folder)
-        return None
-
-    def get_unique_document_names_from_indexfile(self, index_file_path: str) -> Set[str]:
-        """Extract unique document names from the index file."""
-        if not os.path.exists(index_file_path):
-            return set()
-        unique_documents = set()
-        with open(index_file_path, 'rb') as f:
-            index, metadata = pickle.load(f)
-        if hasattr(index, "_dict"):
-            docstore_dict = index._dict
-            for doc_id, doc in docstore_dict.items():
-                if isinstance(doc, Document):
-                    name_match = re.search(r"Name of document: (.+)", doc.page_content)
-                    location_match = re.search(r"Location of document: (.+)", doc.page_content)
-                    if name_match:
-                        document_name = name_match.group(1)
-                        if location_match:
-                            document_location = location_match.group(1)
-                            document_name = f"{document_location}\\{document_name}"
-                        unique_documents.add(document_name)
-        return unique_documents
-
-    def create_vectorstore_from_docs(self, pdf_docs: List[UploadedFileMimic],
-                                     previous_vectorstore: Optional[FAISS] = None,
-                                     embeddings_model_instance: Optional[HuggingFaceEmbeddings] = None,
-                                     save_as: Optional[str] = None, department_to_save: Optional[str] = None,
-                                     nr_file_processing: List[int] = [1], total_files: int = 1) -> Optional[FAISS]:
-        """Create a vector store from PDF documents."""
-        try:
-            # Process documents
-            processed_docs = []
-            for pdf_doc in pdf_docs:
-                # Process the PDF to get text, tables, and images
-                text_content, last_updated = self.document_processor.process_pdf_text(pdf_doc)
-                
-                # Create chunks from the processed content
-                chunks = self.document_processor.create_chunks_from_text(
-                    text_content,
-                    pdf_doc.name,
-                    last_updated or datetime.datetime.now()
-                )
-                
-                # Create documents for each chunk
-                for chunk in chunks:
-                    doc = Document(
-                        page_content=chunk,
-                        metadata={
-                            "source": pdf_doc.name,
-                            "last_updated": str(last_updated) if last_updated else str(datetime.datetime.now())
-                        }
-                    )
-                    processed_docs.append(doc)
-
-            # Create or update vector store
-            if processed_docs:
-                if previous_vectorstore:
-                    # Add new documents to existing vector store
-                    previous_vectorstore.add_documents(processed_docs)
-                    vectorstore = previous_vectorstore
-                else:
-                    # Create new vector store
-                    vectorstore = self.create_vectorstore_from_chunks(
-                        [doc.page_content for doc in processed_docs],
-                        embeddings_model_instance
-                    )
-
-                # Save the vector store if needed
-                if save_as and department_to_save:
-                    self.handle_results(
-                        vectorstore,
-                        previous_vectorstore,
-                        pdf_docs,
-                        nr_file_processing[0],
-                        total_files,
-                        department_to_save,
-                        save_as
-                    )
-
-                return vectorstore
-
-        except Exception as e:
-            print(f"Error creating vector store: {e}")
-            return None
-
-    def create_vectorstore_from_pdf(self, pdf_files: List[UploadedFileMimic], document_processor: DocumentProcessor):
-        """
-        Create a vector store from PDFs by processing text, tables, and images.
-
-        Args:
-            pdf_files (List[UploadedFileMimic]): List of PDF files to process.
-            document_processor (DocumentProcessor): Instance of DocumentProcessor to extract data.
-        """
-        all_text_chunks = []
-        all_table_chunks = []
-        all_image_metadata = []
-
-        for pdf_file in pdf_files:
-            print(f"Processing file: {pdf_file.name}")
+            # Create chunks using existing method or manual chunking
             try:
-                # Process the PDF to extract text, tables, and images
-                processed_data = document_processor.process_pdf(pdf_file)
+                if hasattr(self.document_processor, 'prepare_documents_for_embedding'):
+                    chunks = self.document_processor.prepare_documents_for_embedding([result])
+                elif hasattr(self.document_processor, 'create_chunks_from_text'):
+                    chunks = self.document_processor.create_chunks_from_text(text, metadata)
+                else:
+                    # Manual chunking fallback
+                    from langchain_text_splitters import RecursiveCharacterTextSplitter
+                    text_splitter = RecursiveCharacterTextSplitter(
+                        chunk_size=self.settings.get("chunk_size", 1024),
+                        chunk_overlap=self.settings.get("chunk_overlap", 200)
+                    )
+                    chunk_texts = text_splitter.split_text(text)
+                    chunks = []
+                    for i, chunk_text in enumerate(chunk_texts):
+                        if len(chunk_text.strip()) < 50:  # Skip very short chunks
+                            continue
+                        chunk_metadata = metadata.copy()
+                        chunk_metadata.update({
+                            "chunk_id": i,
+                            "chunk_count": len(chunk_texts),
+                            "chunk_length": len(chunk_text),
+                        })
+                        chunks.append({
+                            "text": chunk_text,
+                            "metadata": chunk_metadata
+                        })
 
-                # Extract text chunks
-                text_chunks = document_processor.create_chunks_from_text(
-                    processed_data["text"], pdf_file.name, processed_data["last_updated"]
-                )
-                all_text_chunks.extend(text_chunks)
-
-                # Extract table chunks
-                table_chunks = [document_processor.remove_patterns(table) for table in processed_data["tables"]]
-                all_table_chunks.extend(table_chunks)
-
-                # Extract image metadata
-                all_image_metadata.extend(processed_data["images"])
+                # Filter by quality
+                quality_chunks = [c for c in chunks
+                                  if self._calculate_chunk_quality(c["text"]) >= self.settings["quality_threshold"]]
+                all_chunks.extend(quality_chunks)
 
             except Exception as e:
-                print(f"Error processing file {pdf_file.name}: {e}")
+                logger.error(f"Error creating chunks for {metadata.get('filename', 'unknown')}: {e}")
+                continue
 
-        # Create embeddings for text and tables
-        embeddings_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
-        text_vectorstore = self.create_vectorstore_from_chunks(all_text_chunks, embeddings_model)
-        table_vectorstore = self.create_vectorstore_from_chunks(all_table_chunks, embeddings_model)
+        if not all_chunks:
+            raise ValueError("No quality chunks could be created. Try lowering quality_threshold or check PDF content.")
 
-        # Combine text and table vector stores
-        final_vectorstore = None
-        if text_vectorstore and table_vectorstore:
-            text_vectorstore.merge_from(table_vectorstore)
-            final_vectorstore = text_vectorstore
-        elif text_vectorstore:
-            final_vectorstore = text_vectorstore
-        elif table_vectorstore:
-            final_vectorstore = table_vectorstore
+        logger.info(f"Created {len(all_chunks)} chunks from {len(processed_results)} documents")
 
-        # Add image metadata to the vector store
-        if final_vectorstore and all_image_metadata:
-            for image_data in all_image_metadata:
-                final_vectorstore.add_document({"content": image_data, "type": "image"})
+        # Deduplicate
+        return self._deduplicate_chunks(all_chunks)
 
-        # Save the final vector store
-        if final_vectorstore:
-            self.save_vectorstore(final_vectorstore)
-            print("Vector store created and saved successfully!")
-        else:
-            print("No vector store created. Check the input files and settings.")
+    def _calculate_chunk_quality(self, text: str) -> float:
+        """Calculate chunk quality score."""
+        if len(text.strip()) < 50:
+            return 0.0
 
-    def create_vectorstore_from_chunks(self, text_chunks: List[str],
-                                       embeddings_model_instance: HuggingFaceEmbeddings) -> Optional[FAISS]:
-        """Create a vector store from text chunks."""
-        try:
-            # Create documents from chunks with metadata
-            documents = [
-                Document(
-                    page_content=chunk,
-                    metadata={"source": f"chunk_{i}", "type": "text"}
-                ) for i, chunk in enumerate(text_chunks)
-            ]
-            
-            # Create vector store with progress tracking
-            with tqdm(total=len(documents), desc="Creating embeddings", unit="chunk") as pbar:
-                # Create the vector store
-                vectorstore = FAISS.from_documents(
-                    documents,
-                    embeddings_model_instance
-                )
-                pbar.update(len(documents))
-            
-            return vectorstore
-        except Exception as e:
-            print(f"Error creating vectorstore: {e}")
+        quality = 1.0
+        word_count = len(text.split())
+
+        # Length penalties
+        if word_count < 10:
+            quality *= 0.5
+        elif len(text) > 2000:
+            quality *= 0.8
+
+        # Content boost for instructional text
+        if any(word in text.lower() for word in ['install', 'setup', 'configure', 'use', 'step']):
+            quality *= 1.1
+
+        # Special character penalty
+        special_ratio = len([c for c in text if not c.isalnum() and c not in ' \n.,!?;:-']) / len(text)
+        if special_ratio > 0.3:
+            quality *= 0.6
+
+        return min(quality, 1.0)
+
+    def query_vectorstore(self, path: str, query: str, top_k: int = 5,
+                          language_filter: str = None, auto_translate: bool = True) -> List[Dict]:
+        """Advanced query with multilingual support and structured content extraction."""
+        vectorstore = FAISS.load_local(path, self.get_embeddings_model(),
+                                       allow_dangerous_deserialization=True)
+
+        # Auto-translate Dutch queries
+        original_query = query
+        if auto_translate and self._detect_language(query) == "nl":
+            try:
+                query = self.document_processor.translate_to_english(query, "nl")
+                logger.info(f"Translated: '{original_query}' → '{query}'")
+            except:
+                pass
+
+        # Search with higher k for reranking
+        search_k = min(top_k * 3, 50)
+        docs_with_scores = vectorstore.similarity_search_with_score(query, k=search_k)
+
+        # Apply language filter
+        if language_filter:
+            docs_with_scores = [(doc, score) for doc, score in docs_with_scores
+                                if doc.metadata.get("detected_language") == language_filter]
+
+        # Extract and structure content
+        results = []
+        for doc, score in docs_with_scores[:top_k]:
+            content_analysis = self._analyze_content_structure(doc.page_content)
+
+            result = {
+                "text": doc.page_content,
+                "metadata": doc.metadata,
+                "score": float(score),
+                "relevance": self._calculate_relevance(doc.page_content, query),
+                "original_query": original_query,
+                "document_language": doc.metadata.get("detected_language", "unknown"),
+
+                # Enhanced structured content
+                "structured_content": content_analysis,
+                "tables": content_analysis.get("tables", []),
+                "images": content_analysis.get("images", []),
+                "has_tables": len(content_analysis.get("tables", [])) > 0,
+                "has_images": len(content_analysis.get("images", [])) > 0,
+            }
+            results.append(result)
+
+        return sorted(results, key=lambda x: x["score"])[:top_k]
+
+    def _analyze_content_structure(self, content: str) -> Dict[str, Any]:
+        """Analyze content to extract structured tables and images."""
+        analysis = {
+            "tables": [],
+            "images": [],
+            "sections": [],
+            "content_type": "text"
+        }
+
+        # Extract tables
+        table_patterns = [
+            r'### 📊 Tabel[^:]*:(.*?)(?=\n###|\n\n\n|\Z)',
+            r'### Tabel[^:]*:(.*?)(?=\n###|\n\n\n|\Z)',
+        ]
+
+        for pattern in table_patterns:
+            matches = re.finditer(pattern, content, re.DOTALL | re.IGNORECASE)
+            for match in matches:
+                table_content = match.group(1).strip()
+                if table_content:
+                    structured_table = self._parse_table_content(table_content)
+                    if structured_table:
+                        analysis["tables"].append(structured_table)
+
+        # Extract images
+        image_patterns = [
+            r'### 🖼️ Afbeelding[^:]*:(.*?)(?=\n###|\n\n\n|\Z)',
+            r'### Afbeelding[^:]*:(.*?)(?=\n###|\n\n\n|\Z)',
+        ]
+
+        for pattern in image_patterns:
+            matches = re.finditer(pattern, content, re.DOTALL | re.IGNORECASE)
+            for match in matches:
+                image_content = match.group(1).strip()
+                if image_content:
+                    analysis["images"].append({
+                        "description": image_content,
+                        "type": "image_description"
+                    })
+
+        # Determine content type
+        if analysis["tables"]:
+            analysis["content_type"] = "contains_tables"
+        if analysis["images"]:
+            analysis["content_type"] = "contains_images" if not analysis["tables"] else "contains_both"
+
+        return analysis
+
+    def _parse_table_content(self, table_text: str) -> Dict[str, Any]:
+        """Parse table text into structured format."""
+        lines = [line.strip() for line in table_text.split('\n') if line.strip()]
+
+        if not lines:
             return None
 
-    def handle_results(self, vectorstore: FAISS, previous_vectorstore: Optional[FAISS],
-                       pdf_docs: List[UploadedFileMimic], nr_file_processing: int, total_files: int,
-                       department_to_save: str, save_as: str) -> None:
-        """Handle the results of vector store creation."""
-        try:
-            if nr_file_processing == 1:
-                old_save_path = os.path.join(self.settings["database_directory"], department_to_save,
-                                             f"({nr_file_processing} of {total_files}){save_as}")
-                os.makedirs(old_save_path, exist_ok=True)
-            else:
-                old_save_path = os.path.join(self.settings["database_directory"], department_to_save,
-                                             f"({nr_file_processing - 1} of {total_files}){save_as}")
-            vectorstore.save_local(old_save_path)
-            new_save_path = os.path.join(self.settings["database_directory"], department_to_save,
-                                         f"({nr_file_processing} of {total_files}){save_as}")
-            if new_save_path != old_save_path:
-                os.rename(old_save_path, new_save_path)
-            backup_path = os.path.join(new_save_path, "index_backup")
-            os.makedirs(backup_path, exist_ok=True)
-            if previous_vectorstore and previous_vectorstore != []:
-                previous_vectorstore.save_local(backup_path)
-            pdf_save_dir = os.path.join(new_save_path, "pdfs")
-            os.makedirs(pdf_save_dir, exist_ok=True)
-            for pdf in pdf_docs:
-                pdf_save_dir = os.path.join(new_save_path, "pdfs")
-                os.makedirs(pdf_save_dir, exist_ok=True)
-                pdf_path = os.path.join(pdf_save_dir, pdf.name)
-                if not hasattr(pdf, 'last_updated'):
-                    try:
-                        with open(pdf_path, "wb") as f:
-                            f.write(pdf.read())
-                        print(f"Saved PDF: {pdf.name}")
-                    except Exception as e:
-                        print(f"Failed to save PDF {pdf.name}: {e}")
-        except Exception as e:
-            print(f"Error processing vectorstore: {e}")
+        table_data = {
+            "headers": [],
+            "rows": [],
+            "raw_text": table_text,
+            "format": "markdown"
+        }
 
-    def load_vector_db(self, folder_path: str,
-                       embeddings_model: str = "sentence-transformers/all-MiniLM-L6-v2") -> FAISS:
-        """Load a vector store from a folder."""
-        embeddings = HuggingFaceEmbeddings(model_name=embeddings_model)
-        if not os.path.exists(folder_path):
-            raise ValueError(f"{folder_path} does not exist.")
-        db = FAISS.load_local(folder_path, embeddings, allow_dangerous_deserialization=True)
-        return db
+        # Check for markdown table format
+        if '|' in table_text:
+            markdown_table = self._parse_markdown_table(lines)
+            if markdown_table:
+                return markdown_table
 
-    def add_date_to_string(self, string: str) -> str:
-        """Add the current date to a string."""
-        current_date = datetime.datetime.now().strftime("%d-%m-%Y")
-        save_as_with_date = f"{string}___{current_date}"
-        return save_as_with_date
+        # Check for other delimited formats
+        delimited_table = self._parse_delimited_table(lines)
+        if delimited_table:
+            return delimited_table
 
-    def add_embeddingsname_to_string(self, string: str, embeddingsname: str) -> str:
-        """Add the embeddings model name to a string."""
-        sanitized_embeddingsname = embeddingsname.replace("/", "SLASH")
-        save_as_with_embeddingsname = f"{string}___{sanitized_embeddingsname}"
-        return save_as_with_embeddingsname
+        # Fallback to raw text
+        return {
+            "raw_text": table_text,
+            "format": "unstructured",
+            "headers": [],
+            "rows": []
+        }
+
+    def _parse_markdown_table(self, lines: List[str]) -> Dict[str, Any]:
+        """Parse markdown format table."""
+        table_lines = [line for line in lines if '|' in line]
+
+        if len(table_lines) < 2:
+            return None
+
+        # Extract headers (first line)
+        headers = [cell.strip() for cell in table_lines[0].split('|') if cell.strip()]
+
+        # Skip separator line (second line with ---)
+        data_lines = table_lines[2:] if len(table_lines) > 2 else []
+
+        rows = []
+        for line in data_lines:
+            cells = [cell.strip() for cell in line.split('|') if cell.strip()]
+            if len(cells) >= len(headers):
+                rows.append(cells[:len(headers)])
+
+        return {
+            "headers": headers,
+            "rows": rows,
+            "format": "markdown",
+            "raw_text": '\n'.join(table_lines)
+        }
+
+    def _parse_delimited_table(self, lines: List[str]) -> Dict[str, Any]:
+        """Parse delimited table (tab, comma, etc.)."""
+        if len(lines) < 2:
+            return None
+
+        # Try different delimiters
+        delimiters = ['\t', ',', ';', '  ']
+
+        for delimiter in delimiters:
+            if delimiter in lines[0]:
+                headers = [cell.strip() for cell in lines[0].split(delimiter)]
+                if len(headers) > 1:
+                    rows = []
+                    for line in lines[1:]:
+                        cells = [cell.strip() for cell in line.split(delimiter)]
+                        if len(cells) >= len(headers):
+                            rows.append(cells[:len(headers)])
+
+                    if rows:
+                        return {
+                            "headers": headers,
+                            "rows": rows,
+                            "format": "delimited",
+                            "delimiter": delimiter,
+                            "raw_text": '\n'.join(lines)
+                        }
+
+        return None
+
+    def _detect_language(self, text: str) -> str:
+        """Simple language detection for Dutch/English."""
+        dutch_words = {"het", "de", "een", "van", "is", "en", "voor", "met", "hoe", "wat"}
+        english_words = {"the", "of", "and", "to", "in", "is", "you", "how", "what"}
+
+        words = set(text.lower().split())
+        dutch_score = len(words & dutch_words)
+        english_score = len(words & english_words)
+
+        return "nl" if dutch_score > english_score else "en"
+
+    def _calculate_relevance(self, text: str, query: str) -> float:
+        """Calculate text relevance to query."""
+        query_words = set(query.lower().split())
+        text_words = set(text.lower().split())
+        return len(query_words & text_words) / len(query_words) if query_words else 0
+
+    def _format_db_name(self, name: str) -> str:
+        """Format database name with timestamp."""
+        clean_name = "".join(c if c.isalnum() or c in '-_' else '_' for c in name)
+        date_str = datetime.datetime.now().strftime("%Y%m%d")
+        return f"{clean_name}_{date_str}"
+
+    def _get_processed_files(self, db_path: str) -> Set[str]:
+        """Get list of already processed files."""
+        metadata_file = os.path.join(db_path, "metadata.json")
+        if os.path.exists(metadata_file):
+            try:
+                with open(metadata_file, 'r') as f:
+                    return set(json.load(f).get("processed_files", []))
+            except:
+                pass
+        return set()
+
+    def _save_metadata(self, db_path: str, pdf_files: List[UploadedFileMimic],
+                       chunks: List[Dict], start_time: float):
+        """Save vectorstore metadata."""
+        processing_time = time.time() - start_time
+
+        metadata = {
+            "created": datetime.datetime.now().isoformat(),
+            "processing_time": processing_time,
+            "processed_files": [f.name for f in pdf_files],
+            "total_chunks": len(chunks),
+            "languages": list(set(c.get("metadata", {}).get("detected_language", "unknown")
+                                  for c in chunks)),
+            "cache_stats": {
+                "hits": self.stats["cache_hits"],
+                "misses": self.stats["cache_misses"]
+            }
+        }
+
+        with open(os.path.join(db_path, "metadata.json"), 'w') as f:
+            json.dump(metadata, f, indent=2)
+
+    def get_statistics(self, db_path: str = None) -> Dict:
+        """Get comprehensive statistics."""
+        stats = {
+            "system": {
+                "device": self.settings["device"],
+                "cache_enabled": self.settings["enable_caching"],
+                "workers": self.settings["max_workers"]
+            },
+            "performance": self.stats.copy()
+        }
+
+        if db_path and os.path.exists(os.path.join(db_path, "metadata.json")):
+            with open(os.path.join(db_path, "metadata.json"), 'r') as f:
+                stats["database"] = json.load(f)
+
+        return stats
+
+    def cleanup(self):
+        """Clean up resources."""
+        self._embedding_cache.clear()
+        self._embeddings_model = None
+        gc.collect()
+        if cuda.is_available():
+            cuda.empty_cache()
+        logger.info("✓ Cleanup completed")
