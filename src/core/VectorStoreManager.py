@@ -1,6 +1,7 @@
 import os
 import gc
 import json
+import re
 import datetime
 import hashlib
 import pickle
@@ -648,6 +649,81 @@ class VectorStoreManager:
                 stats["database"] = json.load(f)
 
         return stats
+
+    def list_databases(self) -> List[Dict[str, Any]]:
+        """Return a list of available FAISS vectorstores with metadata."""
+        databases = []
+
+        try:
+            # Check if the database directory exists
+            if not os.path.exists(self.settings["database_directory"]):
+                logger.info(f"Database directory doesn't exist: {self.settings['database_directory']}")
+                return databases
+
+            # Walk through all subdirectories (categories)
+            for root, dirs, files in os.walk(self.settings["database_directory"]):
+                # Look for FAISS index files
+                if "index.faiss" in files:
+                    db_path = root
+
+                    # Extract category and name from path
+                    rel_path = os.path.relpath(db_path, self.settings["database_directory"])
+                    path_parts = rel_path.split(os.sep)
+
+                    if len(path_parts) >= 2:
+                        category = path_parts[0]
+                        db_name = path_parts[1]
+                    else:
+                        category = "default"
+                        db_name = path_parts[0] if path_parts else "unknown"
+
+                    # Load metadata if available
+                    metadata_file = os.path.join(db_path, "metadata.json")
+                    metadata = {}
+
+                    if os.path.exists(metadata_file):
+                        try:
+                            with open(metadata_file, 'r') as f:
+                                metadata = json.load(f)
+                        except Exception as e:
+                            logger.warning(f"Failed to load metadata for {db_path}: {e}")
+
+                    # Calculate database size
+                    db_size_mb = 0
+                    try:
+                        for file in os.listdir(db_path):
+                            file_path = os.path.join(db_path, file)
+                            if os.path.isfile(file_path):
+                                db_size_mb += os.path.getsize(file_path)
+                        db_size_mb = db_size_mb / (1024 * 1024)  # Convert to MB
+                    except:
+                        db_size_mb = 0
+
+                    # Create database info
+                    db_info = {
+                        "name": db_name,
+                        "category": category,
+                        "path": db_path,
+                        "processed_files": metadata.get("processed_files", []),
+                        "total_chunks": metadata.get("total_chunks", 0),
+                        "languages": metadata.get("languages", []),
+                        "created_timestamp": metadata.get("created", "Unknown"),
+                        "processing_time": metadata.get("processing_time", 0),
+                        "database_size_mb": db_size_mb,
+                        "cache_stats": metadata.get("cache_stats", {}),
+                    }
+
+                    databases.append(db_info)
+
+            # Sort by creation time (newest first)
+            databases.sort(key=lambda x: x.get("created_timestamp", ""), reverse=True)
+
+            logger.info(f"Found {len(databases)} FAISS databases")
+            return databases
+
+        except Exception as e:
+            logger.error(f"Error listing databases: {e}")
+            return []
 
     def cleanup(self):
         """Clean up resources."""
