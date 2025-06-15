@@ -169,7 +169,9 @@ def find_all_image_indexes(project_root):
     indexes = []
     for fname in os.listdir(project_root):
         if fname.endswith("_faiss_image_index"):
-            indexes.append(os.path.join(project_root, fname))
+            index_path = os.path.join(project_root, fname)
+            if os.path.isfile(os.path.join(index_path, "index.faiss")):
+                indexes.append(index_path)
     return indexes
 
 
@@ -195,8 +197,7 @@ def truncate_context(text, max_tokens=75):
     tokens = tokens[:max_tokens]
     return clip_tokenizer.decode(tokens)
 
-def find_best_image_for_chunk(chunk_text, clip_model, clip_processor, PROJECT_ROOT):
-    # Truncate de chunk-tekst zodat CLIP nooit meer dan 75 tokens krijgt
+def find_best_image_for_chunk(chunk_text, clip_model, clip_processor, PROJECT_ROOT, threshold=0.3):
     chunk_text = truncate_context(chunk_text, 75)
     best_score = None
     best_doc = None
@@ -208,11 +209,24 @@ def find_best_image_for_chunk(chunk_text, clip_model, clip_processor, PROJECT_RO
         results = vectorstore.similarity_search_with_score(chunk_text, k=1)
         if results:
             doc, score = results[0]
-            if (best_score is None) or (score < best_score):
+            if (best_score is None or score < best_score) and score > threshold:
                 best_score = score
                 best_doc = doc
                 best_index = index_path
-    return best_doc, best_index, best_score
+    if best_doc is not None and best_score is not None and best_score > threshold:
+        return best_doc, best_index, best_score
+    return None, None, None
+
+
+def find_image_by_page_number(page_number, PROJECT_ROOT):
+    for index_path in find_all_image_indexes(PROJECT_ROOT):
+        embedding_wrapper = CLIPEmbeddingsWrapper(clip_model, clip_processor)
+        vectorstore = FAISS.load_local(index_path, embedding_wrapper, allow_dangerous_deserialization=True)
+        # Zoek alle docs in deze index
+        for doc in vectorstore.docstore._dict.values():
+            if doc.metadata.get("page_number") == page_number:
+                return doc, index_path
+    return None, None
 
 
 def handle_query_loop(folder_path, settings):
@@ -258,32 +272,26 @@ def handle_query_loop(folder_path, settings):
                 serializable_history = serialize_query_history(query_history)
 
                 print(f"\nFound {len(found_information)} relevant documents:")
-                for i, doc in enumerate(found_information, 1):
-                    print(f"{i}. {doc.page_content}...")
 
-                    # Zoek relevante afbeelding voor deze chunk
-                    best_img_doc, best_img_index, best_img_score = find_best_image_for_chunk(
-                        doc.page_content, clip_model, clip_processor, PROJECT_ROOT
-                    )
-                    if best_img_doc:
-                        image_b64 = best_img_doc.metadata.get("image_base64")
-                        if image_b64:
-                            output_folder = os.path.join(PROJECT_ROOT, "retrieved_images")
-                            save_name = f"chunk_{i}_image_{best_img_doc.metadata.get('file_name', 'image')}.png"
-                            save_path = save_base64_image_to_file(image_b64, output_folder, save_name)
-                            print(f"  -> Relevante afbeelding opgeslagen als: {save_path} (score: {best_img_score})")
+                if found_information:  # Alleen als er chunks zijn gevonden
+                    for i, doc in enumerate(found_information, 1):
+                        print(f"{i}. {doc.page_content}...")
 
-                # === Zoek relevante afbeelding in alle image-indexen ===
-                best_doc, best_index, best_score = find_best_image_for_query(user_input, clip_model, clip_processor, PROJECT_ROOT)
-                if best_doc:
-                    image_b64 = best_doc.metadata.get("image_base64")
-                    if image_b64:
-                        print(f"image:<base64>")
-                        output_folder = os.path.join(PROJECT_ROOT, "retrieved_images")
-                        save_name = f"relevant_image_{best_doc.metadata.get('file_name', 'image')}.png"
-                        save_path = save_base64_image_to_file(image_b64, output_folder, save_name)
-                        print(f"Afbeelding opgeslagen als: {save_path} (score: {best_score}, index: {os.path.basename(best_index)})")
+                        # Zoek afbeelding op basis van paginanummer
+                        page_number = doc.metadata.get("page_number")
+                        best_img_doc, best_img_index = find_image_by_page_number(page_number, PROJECT_ROOT)
+                        if best_img_doc:
+                            image_b64 = best_img_doc.metadata.get("image_base64")
+                            if image_b64:
+                                output_folder = os.path.join(PROJECT_ROOT, "retrieved_images")
+                                save_name = f"chunk_{i}_image_{best_img_doc.metadata.get('file_name', 'image')}.png"
+                                save_path = save_base64_image_to_file(image_b64, output_folder, save_name)
+                                print(f"  -> Afbeelding van pagina {page_number} opgeslagen als: {save_path}")
+                        else:
+                            print(f"  -> Geen afbeelding gevonden op pagina {page_number}")
 
+                else:
+                    print("Geen relevante tekst-chunks gevonden, dus geen afbeeldingen opgeslagen.")
     except KeyboardInterrupt:
         print("\nExiting...")
 

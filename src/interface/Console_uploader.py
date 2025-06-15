@@ -51,7 +51,9 @@ def truncate_context(text, max_tokens=75):
 def process_and_store_images_from_pdf(pdf_path, settings, page_texts):
     processor = DocumentProcessor(settings)
     extracted_images = processor.extract_images(pdf_path)
-    if not extracted_images:
+    # Gebruik ALLEEN de filter uit DocumentProcessor!
+    filtered_images = DocumentProcessor.filter_images_by_size(extracted_images, min_width=50, min_height=50)
+    if not filtered_images:
         print("No images extracted.")
         return
 
@@ -61,7 +63,7 @@ def process_and_store_images_from_pdf(pdf_path, settings, page_texts):
 
     docs = []
     embeddings = []
-    for i, image_info in enumerate(extracted_images):
+    for i, image_info in enumerate(filtered_images):
         image_base64 = getattr(image_info.metadata, "image_base64", "")
         if not image_base64:
             continue
@@ -201,7 +203,6 @@ def process_all_pdfs_in_directory():
         # Verwerk en sla image-embeddings op
         print("\nProcessing and storing image embeddings...")
         process_and_store_images_from_pdf(pdf_file, settings, page_texts)
-
 
 if __name__ == "__main__":
     VenvManager.activate_venv()

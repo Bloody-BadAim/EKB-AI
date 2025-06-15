@@ -285,3 +285,24 @@ class DocumentProcessor:
         except Exception as e:
             print(f"Error extracting images with Unstructured: {e}")
             return images
+
+    @staticmethod
+    def filter_images_by_size(images, min_width=50, min_height=50):
+        """
+        Filter DocImage-objecten die kleiner zijn dan min_width x min_height pixels.
+        images: lijst van DocImage-objecten.
+        Retourneert een lijst van DocImage-objecten die groot genoeg zijn.
+        """
+        filtered = []
+        for img_element in images:
+            image_base64 = getattr(img_element.metadata, "image_base64", None)
+            if image_base64:
+                try:
+                    image_bytes = base64.b64decode(image_base64)
+                    img = PILImage.open(BytesIO(image_bytes))
+                    width, height = img.size
+                    if width >= min_width and height >= min_height:
+                        filtered.append(img_element)
+                except Exception as e:
+                    print(f"Error decoding image: {e}")
+        return filtered
