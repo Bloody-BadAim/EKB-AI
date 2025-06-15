@@ -243,7 +243,7 @@ vector_manager = VectorStoreManager(settings)
 python -m pytest tests/
 
 # Voer specifiek testbestand uit
-python -m pytest tests/test_vectorstore_manager.py -v
+python -m pytest tests/test_RAG_pipeline.py -v
 
 # Voer uit met coverage
 python -m pytest tests/ --cov=src --cov-report=html
