@@ -36,7 +36,7 @@ except ImportError:
     TRANSLATION_AVAILABLE = False
 
 from src.data_access.UploadedFileMimic import UploadedFileMimic
-from src.core.SettingsManager import load_component_settings
+from src.utils.SettingsManager import load_component_settings
 
 # Suppress warnings
 warnings.filterwarnings("ignore", message="CropBox missing")
