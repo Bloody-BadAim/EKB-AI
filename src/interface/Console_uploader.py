@@ -75,7 +75,6 @@ def process_and_store_images_from_pdf(pdf_path, settings, page_texts):
                 metadata={
                     "page_number": page_number,
                     "file_name": getattr(image_info.metadata, "file_name", os.path.basename(pdf_path)),
-                    "image_base64": image_base64
                 }
             )
             docs.append(doc)

@@ -215,6 +215,23 @@ def find_best_image_for_chunk(chunk_text, clip_model, clip_processor, PROJECT_RO
     return best_doc, best_index, best_score
 
 
+def find_images_for_page(file_name, page_number, project_root):
+    """
+    Zoek alle afbeeldingen met hetzelfde file_name en page_number in alle FAISS-image-indexen.
+    """
+    from langchain_community.vectorstores import FAISS
+    images_found = []
+    for index_path in find_all_image_indexes(project_root):
+        embedding_wrapper = CLIPEmbeddingsWrapper(clip_model, clip_processor)
+        vectorstore = FAISS.load_local(index_path, embedding_wrapper, allow_dangerous_deserialization=True)
+        # Doorzoek alle docs in de vectorstore
+        for doc in getattr(vectorstore.docstore, "_dict", {}).values():
+            meta = getattr(doc, "metadata", {})
+            if meta.get("file_name") == file_name and meta.get("page_number") == page_number:
+                images_found.append(doc)
+    return images_found
+
+
 def handle_query_loop(folder_path, settings):
     """
     Handles the interactive loop where the user can enter queries and retrieve information.
@@ -261,17 +278,21 @@ def handle_query_loop(folder_path, settings):
                 for i, doc in enumerate(found_information, 1):
                     print(f"{i}. {doc.page_content}...")
 
-                    # Zoek relevante afbeelding voor deze chunk
-                    best_img_doc, best_img_index, best_img_score = find_best_image_for_chunk(
-                        doc.page_content, clip_model, clip_processor, PROJECT_ROOT
-                    )
-                    if best_img_doc:
-                        image_b64 = best_img_doc.metadata.get("image_base64")
-                        if image_b64:
-                            output_folder = os.path.join(PROJECT_ROOT, "retrieved_images")
-                            save_name = f"chunk_{i}_image_{best_img_doc.metadata.get('file_name', 'image')}.png"
-                            save_path = save_base64_image_to_file(image_b64, output_folder, save_name)
-                            print(f"  -> Relevante afbeelding opgeslagen als: {save_path} (score: {best_img_score})")
+                    # Zoek ALLE relevante afbeeldingen voor deze chunk
+                    file_name = doc.metadata.get("file_name")
+                    page_number_meta = doc.metadata.get("page_number")
+                    page_numbers = parse_page_numbers(page_number_meta)
+                    all_images = []
+                    for pn in page_numbers:
+                        all_images.extend(find_images_for_page(file_name, pn, PROJECT_ROOT))
+                    if all_images:
+                        print(f"  -> Afbeeldingen op pagina's {page_numbers} van {file_name}:")
+                        for img_doc in all_images:
+                            img_b64 = img_doc.metadata.get("image_base64")
+                            img_name = img_doc.metadata.get("file_name", "image")
+                            print(f"     - {img_name} (base64 aanwezig: {'ja' if img_b64 else 'nee'})")
+                    else:
+                        print(f"  -> Geen afbeeldingen gevonden op pagina's {page_numbers} van {file_name}.")
 
                 # === Zoek relevante afbeelding in alle image-indexen ===
                 best_doc, best_index, best_score = find_best_image_for_query(user_input, clip_model, clip_processor, PROJECT_ROOT)
@@ -288,6 +309,33 @@ def handle_query_loop(folder_path, settings):
         print("\nExiting...")
 
     print("\nQuery history and variables remain available in the debugger.")
+
+def parse_page_numbers(page_number_meta):
+    """
+    Zet een page_number metadata (int, str '21', str '21-23', str '21 - 23', lijst) om naar een lijst van ints.
+    """
+    if isinstance(page_number_meta, int):
+        return [page_number_meta]
+    if isinstance(page_number_meta, list):
+        result = []
+        for item in page_number_meta:
+            result.extend(parse_page_numbers(item))
+        return result
+    if isinstance(page_number_meta, str):
+        # Verwijder spaties en splits op '-'
+        s = page_number_meta.replace(" ", "")
+        if "-" in s:
+            try:
+                start, end = s.split("-")
+                return list(range(int(start), int(end) + 1))
+            except Exception:
+                return []
+        else:
+            try:
+                return [int(s)]
+            except Exception:
+                return []
+    return []
 
 
 if __name__ == "__main__":

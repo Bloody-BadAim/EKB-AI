@@ -159,24 +159,25 @@ class DocumentProcessor:
 
         return all_texts
 
-    def create_chunks_from_text(self, text: str, file_name: str, last_updated: datetime.datetime) -> List[str]:
-        """Split text into chunks for vectorization."""
-        chunk_overlap = int(self.settings["chunk size"] * (self.settings["chunk overlap %"] / 100))
-        text_splitter = RecursiveCharacterTextSplitter(
-            separators=["\n\n", "\n", " "],
-            chunk_size=self.settings["chunk size"],
-            chunk_overlap=chunk_overlap,
-            length_function=len,
-            is_separator_regex=False
-        )
-        chunks = text_splitter.split_text(text)
-        updated_chunks = []
-
-        for chunk in chunks:
-            updated_chunk = f"File: {file_name}\nLast Updated: {last_updated}\n{chunk}"
-            updated_chunks.append(updated_chunk)
-
-        return [Document(page_content=chunk, metadata={"page_number": i + 1}) for i, chunk in enumerate(updated_chunks)]
+    def create_chunks_from_text(self, texts: List[Tuple[int, str]], file_name: str, last_updated: datetime.datetime) -> List[Document]:
+        """
+        Maak één chunk per pagina, met correcte page_number en file_name in metadata.
+        texts: lijst van (page_number, text) tuples, zoals uit extract_text_with_pdfplumber.
+        """
+        chunks = []
+        for page_number, text in texts:
+            if text.strip():  # Sla lege pagina's over
+                chunk_content = f"File: {file_name}\nLast Updated: {last_updated}\n{text}"
+                chunks.append(
+                    Document(
+                        page_content=chunk_content,
+                        metadata={
+                            "page_number": page_number,
+                            "file_name": file_name
+                        }
+                    )
+                )
+        return chunks
 
     def remove_patterns(self, text: str, nr_patterns: int = 4) -> str:
         """Remove unnecessary patterns from text."""
@@ -247,13 +248,12 @@ class DocumentProcessor:
 
         return all_chunks, all_tables
 
-    def extract_images(self, pdf_path: Union[str, BytesIO]) -> List[DocImage]:
+    def extract_images(self, pdf_path: Union[str, BytesIO], file_name: str = None) -> List[DocImage]:
         images = []
         try:
             if isinstance(pdf_path, BytesIO):
                 chunks = partition_pdf(
                     file=pdf_path,
-                    chunking_strategy="by_title",
                     extract_images=True,
                     extract_image_block_types=["Image"],
                     extract_image_block_to_payload=True,
@@ -262,24 +262,24 @@ class DocumentProcessor:
             else:
                 chunks = partition_pdf(
                     filename=pdf_path,
-                    chunking_strategy="by_title",
                     extract_images=True,
                     extract_image_block_types=["Image"],
                     extract_image_block_to_payload=True,
                     strategy="hi_res",
                 )
 
-            print(f"Extracted {len(chunks)} chunks")
-            for i, chunk in enumerate(chunks[:10]):
-                print(f"Chunk {i}: {type(chunk)}")
-
             for el in chunks:
-                if isinstance(el, CompositeElement):
+                if isinstance(el, DocImage):
+                    if file_name:
+                        setattr(el.metadata, "file_name", file_name)
+                    images.append(el)
+                elif isinstance(el, CompositeElement):
                     nested_elements = getattr(el.metadata, "orig_elements", [])
                     for sub_el in nested_elements:
                         if isinstance(sub_el, DocImage):
+                            if file_name:
+                                setattr(sub_el.metadata, "file_name", file_name)
                             images.append(sub_el)
-
             return images
 
         except Exception as e:
