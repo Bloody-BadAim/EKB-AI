@@ -75,6 +75,7 @@ def process_and_store_images_from_pdf(pdf_path, settings, page_texts):
                 metadata={
                     "page_number": page_number,
                     "file_name": getattr(image_info.metadata, "file_name", os.path.basename(pdf_path)),
+                    "image_base64": image_base64
                 }
             )
             docs.append(doc)
@@ -154,7 +155,7 @@ def translate_text_to_english(settings, combined_text):
     return document_processor.translate_nl_to_en(combined_text)
 
 
-def create_chunks_from_text(settings, combined_translated, single_file_path):
+def create_chunks_from_text(settings, texts, single_file_path):
     """
     Creates text chunks from the translated document content.
 
@@ -168,11 +169,10 @@ def create_chunks_from_text(settings, combined_translated, single_file_path):
     """
     document_processor = DocumentProcessor(settings)
     return document_processor.create_chunks_from_text(
-        combined_translated,
+        texts,
         file_name=single_file_path,
         last_updated=datetime.datetime.strptime("30-11-1996", "%d-%m-%Y")
     )
-
 
 def process_all_pdfs_in_directory():
     """
@@ -190,7 +190,7 @@ def process_all_pdfs_in_directory():
         tables, texts = extract_pdf_information(pdf_file, settings)
         combined = combine_extracted_data(settings, tables, texts)
         combined_translated = translate_text_to_english(settings, combined)
-        chunks = create_chunks_from_text(settings, combined_translated, pdf_file)
+        chunks = create_chunks_from_text(settings, texts, pdf_file)
         # Maak een mapping van paginanummer naar tekst
         page_texts = {}
         for chunk in chunks:

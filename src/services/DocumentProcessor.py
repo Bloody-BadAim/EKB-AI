@@ -4,11 +4,11 @@ import datetime
 import pdfplumber
 import pandas as pd
 from PIL import Image as PILImage
+import base64
 from typing import List, Union
 from io import BytesIO
 import argostranslate.package
 import argostranslate.translate
-import base64
 from unstructured.documents.elements import Table, CompositeElement, NarrativeText
 from unstructured.documents.elements import Image as DocImage
 from IPython.display import display, Image as IPyImage
@@ -86,7 +86,7 @@ class DocumentProcessor:
         if tables and self.settings["include tables"]:
             table_content = self.format_unstructured_tables(tables)
 
-        return file_name, datetime.datetime.now(), text_content, tables
+        return file_name, datetime.datetime.now(), texts, tables
 
     def extract_tables_with_unstructured(self, pdf_path: Union[str, BytesIO]) -> List[Table]:
         """Use Unstructured to extract tables from a PDF."""
@@ -220,14 +220,14 @@ class DocumentProcessor:
 
         # Step 1: Extract text and tables
         try:
-            file_name, last_updated, combined_text, tables = self.process_pdf_text(pdf_file, file_name)
+            file_name, last_updated, texts, tables = self.process_pdf_text(pdf_file, file_name)
         except Exception as e:
             print(f"Error processing PDF text: {e}")
             return [], []
 
         # Step 2: Create chunks from the combined text
         try:
-            chunks = self.create_chunks_from_text(combined_text, file_name, last_updated)
+            chunks = self.create_chunks_from_text(texts, file_name, last_updated)
             print(f"Created {len(chunks)} chunks for vectorization")
         except Exception as e:
             print(f"Error creating chunks: {e}")
@@ -270,8 +270,24 @@ class DocumentProcessor:
 
             for el in chunks:
                 if isinstance(el, DocImage):
+                    # Filter op grootte
+                    image_base64 = getattr(el.metadata, "image_base64", "")
+                    if image_base64:
+                        image_data = base64.b64decode(image_base64.split(",")[-1])
+                        with BytesIO(image_data) as img_io:
+                            with PILImage.open(img_io) as pil_img:
+                                width, height = pil_img.size
+                                if width < 150 or height < 150:
+                                    continue  # Sla te kleine images over
+                    # Voeg file_name toe
                     if file_name:
                         setattr(el.metadata, "file_name", file_name)
+                    # Voeg page_number toe als die niet bestaat
+                    if not hasattr(el.metadata, "page_number") or getattr(el.metadata, "page_number", None) is None:
+                        # Probeer page_number uit el.metadata of el zelf te halen
+                        page_number = getattr(el, "page_number", None) or getattr(el.metadata, "page_number", None)
+                        if page_number is not None:
+                            setattr(el.metadata, "page_number", page_number)
                     images.append(el)
                 elif isinstance(el, CompositeElement):
                     nested_elements = getattr(el.metadata, "orig_elements", [])
@@ -279,6 +295,10 @@ class DocumentProcessor:
                         if isinstance(sub_el, DocImage):
                             if file_name:
                                 setattr(sub_el.metadata, "file_name", file_name)
+                            if not hasattr(sub_el.metadata, "page_number") or getattr(sub_el.metadata, "page_number", None) is None:
+                                page_number = getattr(sub_el, "page_number", None) or getattr(sub_el.metadata, "page_number", None)
+                                if page_number is not None:
+                                    setattr(sub_el.metadata, "page_number", page_number)
                             images.append(sub_el)
             return images
 

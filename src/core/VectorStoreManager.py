@@ -491,9 +491,19 @@ class VectorStoreManager:
                         image_embedding = model.get_image_features(**inputs)
                         image_embedding = image_embedding / image_embedding.norm(p=2, dim=-1, keepdim=True)
 
+                    page_number = getattr(img_file, "page_number", None)
+                    file_name = getattr(img_file, "file_name", getattr(img_file, "name", None))
+
+                    metadata = {
+                        "source": img_file.name,
+                        "file_name": file_name,
+                    }
+                    if page_number is not None:
+                        metadata["page_number"] = page_number
+
                     doc = Document(
                         page_content=f"Image: {img_file.name}",
-                        metadata={"source": img_file.name}
+                        metadata=metadata
                     )
                     docs.append(doc)
                     embeddings.append(image_embedding.squeeze().cpu().numpy())
