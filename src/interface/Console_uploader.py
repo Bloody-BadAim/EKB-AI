@@ -182,7 +182,12 @@ def process_all_pdfs_in_directory():
     data_directory = PROJECT_ROOT / "Data"
 
     file_handler = FileHandler()
-    settings = file_handler.read_data(file_path=str(PROJECT_ROOT / "src" /"settings.json"))
+    ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    SETTINGS_PATH = os.path.join(ROOT_DIR, "settings.json")
+
+
+    settings = file_handler.read_data(file_path=SETTINGS_PATH)
+
 
     pdf_files = get_pdf_files_from_directory(data_directory)
     for pdf_file in pdf_files:
