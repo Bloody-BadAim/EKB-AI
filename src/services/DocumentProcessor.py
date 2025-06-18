@@ -10,6 +10,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from typing import List, Dict, Any, Optional
 import warnings
 import json
+import unicodedata
 
 # Unstructured imports
 from unstructured.partition.pdf import partition_pdf
@@ -578,9 +579,15 @@ class DocumentProcessor:
         if not text:
             return ""
 
+        # Normalize unicode to replace accented characters with ASCII equivalents
+        text = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode('ascii')
+
+        # Remove control characters (ASCII 0-31 and 127)
+        text = re.sub(r'[\x00-\x1F\x7F]', '', text)
+
         # Apply unstructured cleaners
         text = clean_extra_whitespace(text)
-        text = clean_non_ascii_chars(text)
+        # text = clean_non_ascii_chars(text)  # Not needed anymore
 
         # Custom cleaning
         text = re.sub(r'[|]{2,}', ' ', text)
