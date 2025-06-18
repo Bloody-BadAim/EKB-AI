@@ -185,8 +185,6 @@ class SettingsManager:
 
                 # Update defaults with file settings
                 settings.update(file_settings)
-                logger.info(f"Loaded settings from {self.settings_file}")
-
                 # Log which settings were loaded vs defaulted
                 file_keys = set(file_settings.keys())
                 default_keys = set(self.DEFAULT_SETTINGS.keys())

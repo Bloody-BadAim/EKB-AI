@@ -1,7 +1,9 @@
 {
     "// Core Processing Settings": "",
-    "chunk_size": 1024,
-    "chunk_overlap": 200,
+    "chunk_size": 2048,
+    "chunk_overlap": 400,
+    "min_chunk_size": 200,
+    "combine_text_under_n_chars": 500,
     "nr_of_workers": 8,
     "parallel_processing": true,
     "memory_efficient": true,

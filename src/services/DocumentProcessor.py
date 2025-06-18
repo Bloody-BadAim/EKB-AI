@@ -1,23 +1,19 @@
 #!/usr/bin/env python3
-"""
-Updated DocumentProcessor with SettingsManager integration
-Now loads settings from settings.json with intelligent defaults
-"""
-
+import base64
 import os
 import re
 import datetime
 import logging
-import hashlib
 from io import BytesIO
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from typing import List, Dict, Any, Optional
 import warnings
+import json
 
 # Unstructured imports
 from unstructured.partition.pdf import partition_pdf
-from unstructured.documents.elements import Table, Image, Title, Header, NarrativeText
+from unstructured.documents.elements import Table, Image, Title, Header, NarrativeText, ListItem
 from unstructured.cleaners.core import clean_extra_whitespace, clean_non_ascii_chars
 
 # Optional imports
@@ -29,11 +25,14 @@ except ImportError:
     LANGDETECT_AVAILABLE = False
 
 try:
-    import argostranslate.translate
+    from PIL import Image as PILImage
+    import fitz  # PyMuPDF
 
-    TRANSLATION_AVAILABLE = True
+    PIL_AVAILABLE = True
+    PYMUPDF_AVAILABLE = True
 except ImportError:
-    TRANSLATION_AVAILABLE = False
+    PIL_AVAILABLE = False
+    PYMUPDF_AVAILABLE = False
 
 from src.data_access.UploadedFileMimic import UploadedFileMimic
 from src.utils.SettingsManager import load_component_settings
@@ -46,26 +45,31 @@ logger = logging.getLogger(__name__)
 
 
 class DocumentProcessor:
-    """High-performance document processor with settings.json integration."""
+    """Streamlined document processor focused on reliable extraction."""
 
     def __init__(self, custom_settings: Optional[Dict[str, Any]] = None):
-        """
-        Initialize DocumentProcessor with settings from settings.json + custom overrides.
-
-        Args:
-            custom_settings: Optional custom settings to override defaults/JSON settings
-        """
-        # Load settings using the settings manager
+        """Initialize DocumentProcessor with settings."""
         self.settings = load_component_settings("DocumentProcessor", custom_settings)
 
-        logger.info(f"DocumentProcessor initialized:")
-        logger.info(f"  Chunk size: {self.settings['chunk_size']}")
-        logger.info(f"  Include tables: {self.settings['include_tables']}")
-        logger.info(f"  Include images: {self.settings['include_images']}")
-        logger.info(f"  Extract image text: {self.settings.get('extract_image_text', False)}")
-        logger.info(f"  Quality threshold: {self.settings['quality_threshold']}")
+        # Ensure key settings are available
+        defaults = {
+            "extract_images": True,
+            "include_images": True,
+            "include_tables": True,
+            "chunk_size": 2024,
+            "chunk_overlap": 400,
+            "min_chunk_size": 200,
+            "combine_text_under_n_chars": 500,
+            "clean_text": True,
+            "auto_detect_language": True,
+            "ocr_strategy": "auto"
+        }
 
-        # Initialize text splitter with settings
+        for key, value in defaults.items():
+            if key not in self.settings:
+                self.settings[key] = value
+
+        # Initialize text splitter
         self.text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=self.settings["chunk_size"],
             chunk_overlap=self.settings["chunk_overlap"],
@@ -73,7 +77,7 @@ class DocumentProcessor:
         )
 
     def process_pdf(self, pdf_file: UploadedFileMimic) -> Dict[str, Any]:
-        """Process PDF with intelligent strategy selection and robust error handling."""
+        """Process PDF and return structured multimodal content."""
         logger.info(f"Processing: {pdf_file.name}")
 
         metadata = {
@@ -85,145 +89,94 @@ class DocumentProcessor:
         pdf_file.seek(0)
 
         try:
-            # Validate PDF file first
             pdf_content = pdf_file.read()
-            min_size = self.settings.get("min_content_length", 100)
 
-            if len(pdf_content) < min_size:
+            if len(pdf_content) < 100:
                 raise ValueError(f"PDF file {pdf_file.name} is too small or empty")
-
-            # Check if it's a valid PDF
             if not pdf_content.startswith(b'%PDF'):
                 raise ValueError(f"File {pdf_file.name} does not appear to be a valid PDF")
 
             with BytesIO(pdf_content) as pdf_stream:
-                # Try strategy based on settings
-                strategy = self.settings.get("ocr_strategy", "auto")
-                if strategy == "auto":
-                    strategy = self._determine_strategy(pdf_stream)
+                # Extract content with tables and images
+                elements = self._extract_content(pdf_stream)
 
-                metadata["strategy_used"] = strategy
+                # Process into multimodal chunks
+                processed_chunks = self._create_multimodal_chunks(elements)
 
-                try:
-                    # Extract content with selected strategy
-                    elements = self._extract_content(pdf_stream, strategy)
+                # Extract full text
+                full_text = "\n\n".join(chunk["text"] for chunk in processed_chunks if chunk["text"])
 
-                    # If we get very little content, try alternative strategy
-                    text_content = " ".join(getattr(el, 'text', '') for el in elements)
-                    if len(text_content.strip()) < min_size:
-                        logger.info(
-                            f"Strategy {strategy} yielded little content for {pdf_file.name}, trying alternative")
-                        alt_strategy = "hi_res" if strategy == "fast" else "fast"
-                        metadata["strategy_used"] = f"fallback_{alt_strategy}"
-                        elements = self._extract_content(pdf_stream, alt_strategy)
-
-                except Exception as e:
-                    logger.warning(f"Strategy {strategy} failed for {pdf_file.name}: {e}")
-                    # Try the other strategy
-                    try:
-                        alt_strategy = "fast" if strategy == "hi_res" else "hi_res"
-                        metadata["strategy_used"] = f"fallback_{alt_strategy}"
-                        elements = self._extract_content(pdf_stream, alt_strategy)
-                    except Exception as e2:
-                        logger.error(f"Both strategies failed for {pdf_file.name}: {e2}")
-                        # Return minimal result to avoid complete failure
-                        return {
-                            "text": f"Could not extract content from {pdf_file.name}. File may be corrupted or protected.",
-                            "metadata": metadata,
-                            "tables": [],
-                            "images": []
-                        }
-
-                # Process elements
-                processed = self._process_elements(elements)
-
-                # Detect language if enabled
+                # Detect language
                 language = "unknown"
                 if self.settings.get("auto_detect_language", True):
-                    language = self._detect_language(processed["text"])
+                    language = self._detect_language(full_text)
                 metadata["detected_language"] = language
 
-                # Apply language-specific cleaning
-                if self.settings.get("clean_text", True) and language in ["nl", "en"]:
-                    processed["text"] = self._clean_text_language_specific(processed["text"], language)
+                # Collect all tables and images
+                all_tables = []
+                all_images = []
 
-                # Combine all content
-                final_text = self._combine_content(processed)
+                for chunk in processed_chunks:
+                    all_tables.extend(chunk.get("tables", []))
+                    all_images.extend(chunk.get("images", []))
 
-                if len(final_text.strip()) < min_size:
-                    logger.warning(f"Very little content extracted from {pdf_file.name}")
-                    final_text = f"Minimal content extracted from {pdf_file.name}. File may be image-based or protected."
-
-                logger.info(f"✓ Processed {pdf_file.name}: {len(final_text)} chars, language: {language}")
+                logger.info(f"Processed {pdf_file.name}: {len(processed_chunks)} chunks, "
+                            f"{len(all_tables)} tables, {len(all_images)} images")
 
                 return {
-                    "text": final_text,
+                    "text": full_text,
+                    "tables": all_tables,
+                    "images": all_images,
+                    "chunks": processed_chunks,
                     "metadata": metadata,
-                    "tables": processed.get("tables", []),
-                    "images": processed.get("images", [])
                 }
 
         except Exception as e:
             logger.error(f"Error processing {pdf_file.name}: {e}")
             return {
-                "text": f"Error processing {pdf_file.name}: {str(e)}",
-                "metadata": metadata,
+                "text": "",
                 "tables": [],
-                "images": []
+                "images": [],
+                "chunks": [],
+                "metadata": metadata,
             }
 
-    def _determine_strategy(self, pdf_stream: BytesIO) -> str:
-        """Determine optimal processing strategy based on settings and content."""
-        if not self.settings.get("strategy_auto_selection", True):
-            return self.settings.get("ocr_strategy", "fast")
-
+    def _extract_content(self, pdf_stream: BytesIO) -> List[Any]:
+        """Extract content from PDF with proper image and table extraction."""
         pdf_stream.seek(0)
 
-        try:
-            # Quick test extraction
-            test_elements = partition_pdf(
-                file=pdf_stream,
-                strategy="fast",
-                max_characters=1000,
-                include_page_breaks=False
-            )
-
-            text_content = " ".join(getattr(el, 'text', '') for el in test_elements)
-
-            # Decide strategy based on text density
-            if len(text_content.strip()) < 100:
-                return "hi_res"  # Likely scanned
-            elif len(text_content) / max(len(test_elements), 1) < 50:
-                return "hi_res"  # Low text density
-            else:
-                return "fast"  # Digital PDF
-
-        except:
-            return "fast"  # Fallback
-
-    def _extract_content(self, pdf_stream: BytesIO, strategy: str) -> List[Any]:
-        """Extract content using specified strategy with settings-based parameters."""
-        pdf_stream.seek(0)
-
+        # Core parameters for extraction
         base_params = {
-            "extract_images": self.settings.get("include_images", True),
-            "infer_table_structure": self.settings.get("include_tables", True),
-            "include_page_breaks": True,
-            "extract_image_block_types": self.settings.get("extract_image_block_types", ["Image", "Table"]),
-            "extract_image_block_to_payload": False,
+            "extract_images_in_pdf": True,
+            "extract_image_block_types": ["Image", "Table"],
+            "extract_image_block_to_payload": True,
+            "extract_image_block_output_dir": None,
+            "infer_table_structure": True,
+            "include_page_breaks": False,
+            "strategy": "hi_res",
+            "model_name": "yolox",
+            "skip_infer_table_types": [],
+            "pdf_infer_table_structure": True,
+            "languages": ["nld", "eng"],
+
         }
 
-        if strategy == "hi_res":
-            strategy_params = {
-                "strategy": "hi_res",
-                "hi_res_model_name": self.settings.get("hi_res_model_name", "yolox"),
-                "chunking_strategy": "by_title",
-                "max_characters": self.settings.get("chunk_size", 2000),
-                "new_after_n_chars": int(self.settings.get("chunk_size", 2000) * 0.9),
-                "combine_text_under_n_chars": 100,
-                "multipage_sections": True,
-            }
-        else:
+        try:
+            elements = partition_pdf(file=pdf_stream, **{**base_params})
+
+            if elements:
+                logger.info(f"Successfully extracted {len(elements)} elements using hi_res strategy")
+
+                elements = self._combine_small_text_elements(elements)
+
+                return elements
+
+        except Exception as e:
+            logger.warning(f"Hi_res strategy failed: {e}")
+
+        # Fallback to fast strategy
+        try:
+            pdf_stream.seek(0)
             strategy_params = {
                 "strategy": "fast",
                 "max_characters": self.settings.get("chunk_size", 2000),
@@ -232,104 +185,393 @@ class DocumentProcessor:
                 "multipage_sections": True,
             }
 
-        try:
             elements = partition_pdf(file=pdf_stream, **{**base_params, **strategy_params})
-            if not elements:
-                raise ValueError("No elements extracted from PDF")
-            return elements
-        except Exception as e:
-            # If the specified strategy fails, try minimal extraction
-            logger.warning(f"Strategy {strategy} failed: {e}")
-            try:
-                pdf_stream.seek(0)
-                # Minimal extraction with basic parameters
-                elements = partition_pdf(
-                    file=pdf_stream,
-                    strategy="fast",
-                    extract_images=False,
-                    infer_table_structure=False,
-                    max_characters=1000,
-                    combine_text_under_n_chars=50
-                )
-                if not elements:
-                    raise ValueError("Minimal extraction also failed")
-                return elements
-            except Exception as e2:
-                logger.error(f"All extraction methods failed: {e2}")
-                raise
 
-    def _process_elements(self, elements: List[Any]) -> Dict[str, Any]:
-        """Process extracted elements into structured content with settings-based filtering."""
-        content = {"text_elements": [], "tables": [], "images": [], "headers": [], "figures": []}
+            if elements:
+                logger.info(f"Successfully extracted {len(elements)} elements using fast strategy")
+                return elements
+
+        except Exception as e:
+            logger.error(f"Fast strategy also failed: {e}")
+
+        raise Exception("All extraction strategies failed")
+
+    def _create_multimodal_chunks(self, elements: List[Any]) -> List[Dict[str, Any]]:
+        """Create chunks with context-aware image descriptions."""
+        chunks = []
+        current_chunk = {
+            "text": "",
+            "tables": [],
+            "images": [],
+            "metadata": {}
+        }
 
         current_section = ""
-        page_number = 1
+
+        for i, element in enumerate(elements):
+            element_text = getattr(element, "text", "").strip()
+
+            # Track section headers
+            if isinstance(element, (Title, Header)):
+                current_section = element_text
+                if current_chunk["text"] or current_chunk["tables"] or current_chunk["images"]:
+                    chunks.append(current_chunk)
+                    current_chunk = {
+                        "text": "",
+                        "tables": [],
+                        "images": [],
+                        "metadata": {"section": element_text}
+                    }
+                else:
+                    current_chunk["metadata"]["section"] = element_text
+                continue
+
+            # Handle images with context
+            elif isinstance(element, Image) and self.settings.get("include_images", True):
+                # Get surrounding context
+                surrounding_context = self._get_surrounding_context(elements, i, context_range=2)
+
+                # Process image with context
+                image_data = self._process_image_element(element)
+                if image_data:
+                    # Update description with context
+                    improved_description = self._improve_image_description(
+                        element,
+                        surrounding_context=surrounding_context,
+                        section_context=current_section
+                    )
+                    image_data["description"] = improved_description
+
+                    current_chunk["images"].append(image_data)
+                    current_chunk["text"] += f"\n[Image {len(current_chunk['images'])}: {improved_description}]\n"
+                continue
+
+            # Handle tables (existing code)
+            elif isinstance(element, Table) and self.settings.get("include_tables", True):
+                table_data = self._process_table_element(element)
+                if table_data:
+                    current_chunk["tables"].append(table_data)
+                    current_chunk["text"] += f"\n[Table {len(current_chunk['tables'])}: See attached table data]\n"
+                continue
+
+            # Handle regular text
+            if element_text:
+                if self.settings.get("clean_text", True):
+                    element_text = self._clean_text(element_text)
+                current_chunk["text"] += "\n" + element_text
+
+            # Check if we need to split chunk
+            if len(current_chunk["text"]) > self.settings["chunk_size"]:
+                if current_chunk["text"].strip() or current_chunk["tables"] or current_chunk["images"]:
+                    chunks.append(current_chunk)
+
+                current_chunk = {
+                    "text": "",
+                    "tables": [],
+                    "images": [],
+                    "metadata": current_chunk["metadata"].copy()
+                }
+
+        # Don't forget the last chunk
+        if current_chunk["text"].strip() or current_chunk["tables"] or current_chunk["images"]:
+            chunks.append(current_chunk)
+
+        return chunks
+
+    def _combine_small_text_elements(self, elements: List[Any]) -> List[Any]:
+        """Combine consecutive small text elements into larger ones."""
+        if not elements:
+            return elements
+
+        combined = []
+        text_buffer = []
 
         for element in elements:
-            if not hasattr(element, 'text'):
-                continue
+            element_text = getattr(element, "text", "").strip()
 
-            element_text = element.text.strip() if element.text else ""
-            if not element_text:
-                continue
+            # If it's a small text element, add to buffer
+            if (isinstance(element, (NarrativeText, ListItem)) and
+                    element_text and
+                    len(element_text) < 100):  # Small text threshold
 
-            # Clean text if enabled in settings
-            if self.settings.get("clean_text", True):
-                element_text = self._clean_text(element_text)
-
-            # Categorize elements with settings-based inclusion
-            element_type = type(element).__name__
-
-            if isinstance(element, (Title, Header)):
-                if self.settings.get("include_headers", True) and len(element_text) > 2:
-                    clean_header = re.sub(r'^#+\s*', '', element_text)
-                    clean_header = re.sub(r'^\d+\.?\s*', '', clean_header)
-                    if len(clean_header.strip()) > 2:
-                        content["headers"].append(clean_header.strip())
-                        current_section = clean_header.strip()
-
-            elif isinstance(element, Table) and self.settings.get("include_tables", True):
-                table_content = self._format_table_enhanced(element, current_section)
-                if table_content and len(table_content.strip()) > 10:
-                    content["tables"].append(table_content)
-
-            elif isinstance(element, Image) and self.settings.get("include_images", True):
-                image_content = self._format_image_enhanced(element, current_section)
-                if image_content:
-                    content["images"].append(image_content)
+                text_buffer.append(element_text)
 
             else:
-                # Regular text - check for table/figure references
-                if self._is_table_reference(element_text):
-                    enhanced_text = self._enhance_table_reference(element_text, current_section)
-                    content["tables"].append(enhanced_text)
-                elif self._is_figure_reference(element_text):
-                    enhanced_text = self._enhance_figure_reference(element_text, current_section)
-                    content["figures"].append(enhanced_text)
-                elif len(element_text) > 10:  # Skip very short fragments
-                    content["text_elements"].append({
-                        "text": element_text,
-                        "section": current_section,
-                        "type": element_type
-                    })
+                # Flush buffer if we have accumulated text
+                if text_buffer:
+                    # Create combined text element
+                    combined_text = "\n".join(text_buffer)
+                    if combined_text.strip():
+                        # Create a new NarrativeText element with combined content
+                        combined_element = NarrativeText(text=combined_text)
+                        combined.append(combined_element)
+                    text_buffer = []
 
-        # Combine all content with better structure
-        all_text = []
+                # Add the current element
+                if element_text or not isinstance(element, (NarrativeText, ListItem)):
+                    combined.append(element)
 
-        # Add headers and text in order if header inclusion is enabled
-        if self.settings.get("include_headers", True):
-            current_section = ""
-            for text_elem in content["text_elements"]:
-                if text_elem["section"] != current_section and text_elem["section"]:
-                    all_text.append(f"\n## {text_elem['section']}\n")
-                    current_section = text_elem["section"]
-                all_text.append(text_elem["text"])
-        else:
-            # Just add text without section headers
-            all_text = [elem["text"] for elem in content["text_elements"]]
+        # Don't forget remaining buffer
+        if text_buffer:
+            combined_text = "\n".join(text_buffer)
+            if combined_text.strip():
+                combined_element = NarrativeText(text=combined_text)
+                combined.append(combined_element)
 
-        content["text"] = "\n".join(all_text)
-        return content
+        return combined
+
+    def _improve_image_description(self, element, surrounding_context="", section_context="") -> str:
+        """Improve image descriptions with fast pattern matching."""
+
+        # Get raw text from element
+        raw_text = getattr(element, 'text', '') or ""
+
+        # Combine all context for analysis
+        full_context = f"{raw_text} {surrounding_context} {section_context}".lower()
+
+        # Dutch washing machine manual patterns (ordered by specificity)
+        patterns = [
+            # Installation & Setup
+            (['installatie', 'installation', 'opstelling', 'plaatsing'], 'Installation or setup diagram'),
+            (['aansluiting', 'connection', 'aansluiten', 'verbinding'], 'Connection or wiring diagram'),
+            (['uitpakken', 'unpack', 'verwijderen', 'remove'], 'Unpacking or removal instructions'),
+
+            # Safety & Warnings
+            (['waarschuwing', 'warning', 'voorzichtig', 'caution', 'gevaar'], 'Safety warning or caution'),
+            (['verboden', 'niet', 'forbidden', 'avoid'], 'What not to do - restrictions'),
+
+            # Parts & Components
+            (['onderdelen', 'parts', 'componenten', 'accessoires'], 'Parts or components overview'),
+            (['filter', 'deur', 'door', 'lade', 'drawer'], 'Component detail or part'),
+            (['motor', 'pomp', 'pump', 'slang', 'hose'], 'Internal component or mechanism'),
+
+            # Operation & Programs
+            (['programma', 'program', 'cyclus', 'cycle', 'instelling'], 'Program or cycle settings'),
+            (['bedieningspaneel', 'control', 'knoppen', 'buttons'], 'Control panel or interface'),
+            (['display', 'scherm', 'screen', 'led'], 'Display or indicator explanation'),
+
+            # Maintenance & Care
+            (['onderhoud', 'maintenance', 'reiniging', 'cleaning'], 'Maintenance or cleaning instructions'),
+            (['probleem', 'problem', 'storing', 'fout', 'error'], 'Troubleshooting or error codes'),
+
+            # Washing Machine Specific
+            (['was', 'wash', 'centrifuge', 'spoelen', 'rinse'], 'Washing process or cycle'),
+            (['wasmiddel', 'detergent', 'verzachter', 'softener'], 'Detergent or chemical usage'),
+            (['temperatuur', 'temperature', 'graden', 'degrees'], 'Temperature settings'),
+
+            # Model Numbers (your specific case)
+            (['wf86', 'wf85', 'wf84'], 'Washing machine model overview'),
+        ]
+
+        # Check patterns in order of specificity
+        for keywords, description in patterns:
+            if any(keyword in full_context for keyword in keywords):
+                return description
+
+        # Fallback: try to extract meaningful words
+        meaningful_words = self._extract_meaningful_words(raw_text)
+        if meaningful_words:
+            return f"Diagram: {' '.join(meaningful_words[:3])}"
+
+        return "Technical diagram or illustration"
+
+    def _extract_meaningful_words(self, text: str) -> List[str]:
+        """Extract meaningful words from text (filter out model numbers, etc.)"""
+        if not text:
+            return []
+
+        words = text.lower().split()
+
+        # Filter out meaningless content
+        meaningful = []
+        for word in words:
+            # Skip if too short, all caps model numbers, or common noise
+            if (len(word) > 3 and
+                    not word.isupper() and
+                    not word.startswith('wf') and
+                    word.isalpha()):
+                meaningful.append(word)
+
+        return meaningful[:5]  # Limit to 5 words
+
+    def _get_surrounding_context(self, elements: List[Any], image_index: int, context_range: int = 2) -> str:
+        """Get text from elements before and after the image for context."""
+        context_parts = []
+
+        # Get context before image
+        start_idx = max(0, image_index - context_range)
+        for i in range(start_idx, image_index):
+            if i < len(elements):
+                text = getattr(elements[i], 'text', '') or ""
+                if text.strip():
+                    context_parts.append(text.strip()[:100])  # Limit length
+
+        # Get context after image
+        end_idx = min(len(elements), image_index + context_range + 1)
+        for i in range(image_index + 1, end_idx):
+            if i < len(elements):
+                text = getattr(elements[i], 'text', '') or ""
+                if text.strip():
+                    context_parts.append(text.strip()[:100])  # Limit length
+
+        return " ".join(context_parts)
+
+    def _process_table_element(self, table_element: Table) -> Optional[Dict[str, Any]]:
+        """Process a table element into structured format."""
+        try:
+            # Try to get HTML representation first
+            if hasattr(table_element, 'metadata') and hasattr(table_element.metadata, 'text_as_html'):
+                html_content = table_element.metadata.text_as_html
+                if html_content:
+                    return self._parse_html_table(html_content)
+
+            # Fallback to text parsing
+            table_text = getattr(table_element, 'text', '')
+            if table_text:
+                return self._parse_text_table(table_text)
+
+            return None
+
+        except Exception as e:
+            logger.warning(f"Error processing table: {e}")
+            return None
+
+    def _parse_html_table(self, html_content: str) -> Optional[Dict[str, Any]]:
+        """Parse HTML table to structured format."""
+        try:
+            from bs4 import BeautifulSoup
+            soup = BeautifulSoup(html_content, 'html.parser')
+
+            table = soup.find('table')
+            if not table:
+                return None
+
+            headers = []
+            rows = []
+
+            # Extract headers
+            header_row = table.find('tr')
+            if header_row:
+                header_cells = header_row.find_all(['th', 'td'])
+                headers = [cell.get_text(strip=True) for cell in header_cells]
+
+            # Extract data rows
+            all_rows = table.find_all('tr')
+            data_rows = all_rows[1:] if headers else all_rows
+
+            for row in data_rows:
+                cells = row.find_all(['td', 'th'])
+                row_data = [cell.get_text(strip=True) for cell in cells]
+                if row_data:
+                    rows.append(row_data)
+
+            return {
+                "headers": headers,
+                "rows": rows,
+                "format": "structured",
+                "raw_html": html_content
+            }
+
+        except Exception as e:
+            logger.warning(f"HTML table parsing failed: {e}")
+            return None
+
+    def _parse_text_table(self, table_text: str) -> Dict[str, Any]:
+        """Parse text table into structured format."""
+        lines = [line.strip() for line in table_text.split('\n') if line.strip()]
+
+        if len(lines) < 2:
+            return {
+                "raw_text": table_text,
+                "format": "text",
+                "headers": [],
+                "rows": []
+            }
+
+        # Try to detect delimiter
+        delimiters = ['\t', '|', ',', ';', '  ']
+        best_delimiter = None
+        max_consistency = 0
+
+        for delimiter in delimiters:
+            counts = [line.count(delimiter) for line in lines[:5]]
+            if counts and min(counts) > 0:
+                consistency = min(counts) / max(counts) if max(counts) > 0 else 0
+                if consistency > max_consistency:
+                    max_consistency = consistency
+                    best_delimiter = delimiter
+
+        if best_delimiter:
+            headers = [cell.strip() for cell in lines[0].split(best_delimiter)]
+            rows = []
+
+            for line in lines[1:]:
+                cells = [cell.strip() for cell in line.split(best_delimiter)]
+                if cells:
+                    rows.append(cells)
+
+            return {
+                "headers": headers,
+                "rows": rows,
+                "format": "structured",
+                "delimiter": best_delimiter,
+                "raw_text": table_text
+            }
+
+        return {
+            "raw_text": table_text,
+            "format": "text",
+            "headers": [],
+            "rows": []
+        }
+
+    def _process_image_element(self, image_element: Image) -> Optional[Dict[str, Any]]:
+        """Process an image element into base64 format."""
+        try:
+            image_data = {
+                "type": "extracted_image",
+                "format": "base64",
+                "description": getattr(image_element, 'text', '') or "Extracted image"
+            }
+
+            # Add metadata if available
+            if hasattr(image_element, 'metadata'):
+                meta = image_element.metadata
+                image_data.update({
+                    "page_number": getattr(meta, 'page_number', 'unknown'),
+                    "coordinates": getattr(meta, 'coordinates', None),
+                })
+
+            base64_data = None
+
+            # Method 1: Check metadata for image_base64
+            if hasattr(image_element, 'metadata'):
+                metadata = image_element.metadata
+                if hasattr(metadata, 'image_base64') and metadata.image_base64:
+                    base64_data = metadata.image_base64
+
+            # Method 2: Direct image attribute
+            if not base64_data and hasattr(image_element, "image") and image_element.image:
+                buffered = BytesIO()
+                image_element.image.save(buffered, format="PNG")
+                img_str = base64.b64encode(buffered.getvalue()).decode()
+                base64_data = img_str
+
+            # Add base64 data if found
+            if base64_data:
+                # Ensure proper data URL format
+                if not base64_data.startswith('data:image'):
+                    image_data["base64"] = f"data:image/png;base64,{base64_data}"
+                else:
+                    image_data["base64"] = base64_data
+
+                return image_data
+            else:
+                return None
+
+        except Exception as e:
+            logger.warning(f"Error processing image: {e}")
+            return None
 
     def _clean_text(self, text: str) -> str:
         """Clean text with unstructured cleaners and custom rules."""
@@ -341,332 +583,35 @@ class DocumentProcessor:
         text = clean_non_ascii_chars(text)
 
         # Custom cleaning
-        text = re.sub(r'[|]{2,}', ' ', text)  # Multiple pipes
-        text = re.sub(r'[-]{3,}', '---', text)  # Multiple dashes
-        text = re.sub(r'\s+', ' ', text)  # Normalize whitespace
-        text = re.sub(r'\n\s*\n\s*\n+', '\n\n', text)  # Limit newlines
+        text = re.sub(r'[|]{2,}', ' ', text)
+        text = re.sub(r'[-]{3,}', '---', text)
+        text = re.sub(r'\s+', ' ', text)
+        text = re.sub(r'\n\s*\n\s*\n+', '\n\n', text)
 
         return text.strip()
 
-    def _clean_text_language_specific(self, text: str, language: str) -> str:
-        """Apply language-specific text cleaning."""
-        if language == "nl":
-            # Dutch-specific OCR fixes
-            replacements = {
-                r'\bO(\d)': r'0\1',  # O instead of 0
-                r'(\d)O\b': r'\g<1>0',
-                r'\bl(\d)': r'1\1',  # l instead of 1
-                r'rn\b': 'm',  # rn instead of m
-            }
-        elif language == "en":
-            # English-specific OCR fixes
-            replacements = {
-                r'\bO(\d)': r'0\1',
-                r'(\d)O\b': r'\g<1>0',
-                r'\bl(\d)': r'1\1',
-                r'rn\b': 'm',
-            }
-        else:
-            return text
-
-        for pattern, replacement in replacements.items():
-            text = re.sub(pattern, replacement, text)
-
-        return text
-
     def _detect_language(self, text: str) -> str:
-        """Detect document language using settings preferences."""
+        """Detect document language with better accuracy for Dutch/English/French."""
         if not text:
             return "unknown"
 
-        # Use langdetect if available and enabled
         if LANGDETECT_AVAILABLE and self.settings.get("auto_detect_language", True):
             try:
                 detected = detect(text[:1000])
-                supported_languages = self.settings.get("supported_languages", ["nl", "en"])
-                return detected if detected in supported_languages else "unknown"
+                if detected == "de":
+                    detected = "nl"
+                elif detected not in ["nl", "en"]:
+                    detected = "en"
+                return detected
             except:
                 pass
 
-        # Fallback: word-based detection
-        dutch_words = {"het", "de", "een", "van", "is", "en", "voor", "met", "gebruiken", "installeren"}
-        english_words = {"the", "of", "and", "to", "in", "is", "use", "install", "setup", "configure"}
+        # Fallback to word-based detection
+        dutch_words = {"het", "de", "een", "van", "is", "en", "voor", "met"}
+        english_words = {"the", "of", "and", "to", "in", "is", "use", "install"}
 
-        words = set(text.lower().split()[:100])  # First 100 words
+        words = set(text.lower().split()[:100])
         dutch_score = len(words & dutch_words)
         english_score = len(words & english_words)
 
-        if dutch_score > english_score and dutch_score > 3:
-            return "nl"
-        elif english_score > dutch_score and english_score > 3:
-            return "en"
-        else:
-            return "unknown"
-
-    def _is_table_reference(self, text: str) -> bool:
-        """Check if text contains table references."""
-        table_patterns = [
-            r'Table\s+\d+', r'TABLE\s+\d+', r'table\s+\d+',
-            r'Tabel\s+\d+', r'tabel\s+\d+',
-            r'results.*table', r'shown.*table', r'presented.*table'
-        ]
-        return any(re.search(pattern, text, re.IGNORECASE) for pattern in table_patterns)
-
-    def _is_figure_reference(self, text: str) -> bool:
-        """Check if text contains figure references."""
-        figure_patterns = [
-            r'Figure\s+\d+', r'FIGURE\s+\d+', r'figure\s+\d+',
-            r'Fig\.\s*\d+', r'fig\.\s*\d+',
-            r'Afbeelding\s+\d+', r'afbeelding\s+\d+'
-        ]
-        return any(re.search(pattern, text, re.IGNORECASE) for pattern in figure_patterns)
-
-    def _enhance_table_reference(self, text: str, section: str) -> str:
-        """Enhance text that references tables."""
-        enhanced = f"\n### 📊 Tabel Referentie"
-        if section:
-            enhanced += f" ({section})"
-        enhanced += f":\n{text}\n"
-        return enhanced
-
-    def _enhance_figure_reference(self, text: str, section: str) -> str:
-        """Enhance text that references figures."""
-        enhanced = f"\n### 🖼️ Afbeelding Referentie"
-        if section:
-            enhanced += f" ({section})"
-        enhanced += f":\n{text}\n"
-        return enhanced
-
-    def _format_table_enhanced(self, table: Table, section: str = "") -> str:
-        """Enhanced table formatting with settings-based configuration."""
-        if not hasattr(table, 'text') or not table.text:
-            return ""
-
-        try:
-            table_header = f"\n### 📊 Tabel"
-            if section:
-                table_header += f" ({section})"
-            table_header += ":\n"
-
-            # Try to parse HTML table if available and table parsing is enabled
-            if (self.settings.get("pdf_infer_table_structure", True) and
-                    hasattr(table.metadata, 'text_as_html') and table.metadata.text_as_html):
-                try:
-                    structured_table = self._parse_html_table_enhanced(table.metadata.text_as_html)
-                    if structured_table:
-                        return table_header + structured_table + "\n"
-                except:
-                    pass
-
-            # Fallback to text parsing with better formatting
-            table_text = table.text.strip()
-
-            # Try to detect and format table structure
-            lines = [line.strip() for line in table_text.split('\n') if line.strip()]
-
-            if len(lines) >= 2:
-                # Try to detect delimiters and format as table
-                formatted_table = self._format_table_lines(lines)
-                return table_header + formatted_table + "\n"
-            else:
-                return table_header + table_text + "\n"
-
-        except Exception as e:
-            logger.warning(f"Error formatting table: {e}")
-            return f"\n### 📊 Tabel:\n{table.text}\n"
-
-    def _format_image_enhanced(self, image: Image, section: str = "") -> str:
-        """Enhanced image formatting with settings-based configuration."""
-        image_header = f"\n### 🖼️ Afbeelding"
-        if section:
-            image_header += f" ({section})"
-        image_header += ":\n"
-
-        description = getattr(image, 'text', '').strip()
-        if description and len(description) > 3:
-            return image_header + description + "\n"
-        else:
-            return image_header + "Een afbeelding is beschikbaar op deze locatie in het document.\n"
-
-    def _parse_html_table_enhanced(self, html_content: str) -> str:
-        """Enhanced HTML table parsing with better formatting."""
-        try:
-            from bs4 import BeautifulSoup
-            soup = BeautifulSoup(html_content, 'html.parser')
-
-            table = soup.find('table')
-            if not table:
-                return ""
-
-            rows = []
-            headers = []
-
-            # Extract headers
-            header_row = table.find('tr')
-            if header_row:
-                headers = [th.get_text(strip=True) for th in header_row.find_all(['th', 'td'])]
-                if headers and any(headers):
-                    rows.append(" | ".join(headers))
-                    rows.append("|".join(["---"] * len(headers)))
-
-            # Extract data rows
-            data_rows = table.find_all('tr')[1:] if headers else table.find_all('tr')
-            for row in data_rows:
-                cells = [td.get_text(strip=True) for td in row.find_all(['td', 'th'])]
-                if cells and any(cells):
-                    rows.append(" | ".join(cells))
-
-            return "\n".join(rows) if rows else ""
-
-        except Exception as e:
-            logger.warning(f"Error parsing HTML table: {e}")
-            return html_content
-
-    def _format_table_lines(self, lines: List[str]) -> str:
-        """Format text lines as a table structure."""
-        # Try different delimiters
-        delimiters = ['\t', '|', ',', ';', '  ']  # Added double space
-
-        best_delimiter = None
-        max_consistent_cols = 0
-
-        for delimiter in delimiters:
-            col_counts = [len(line.split(delimiter)) for line in lines]
-            if len(set(col_counts)) <= 2 and max(col_counts) > max_consistent_cols:  # Allow some variation
-                max_consistent_cols = max(col_counts)
-                best_delimiter = delimiter
-
-        if best_delimiter and max_consistent_cols > 1:
-            formatted_rows = []
-            for i, line in enumerate(lines):
-                cells = [cell.strip() for cell in line.split(best_delimiter)]
-                if len(cells) >= 2:  # At least 2 columns
-                    formatted_rows.append(" | ".join(cells))
-                    # Add separator after header (first row)
-                    if i == 0 and len(cells) > 1:
-                        formatted_rows.append("|".join(["---"] * len(cells)))
-
-            return "\n".join(formatted_rows)
-        else:
-            # Return as formatted text if no clear table structure
-            return "\n".join(f"  {line}" for line in lines)
-
-    def _combine_content(self, processed: Dict[str, Any]) -> str:
-        """Combine all processed content with settings-based inclusion."""
-        content_parts = []
-
-        # Add main text first
-        if processed.get("text"):
-            content_parts.append(processed["text"])
-
-        # Add tables with clear separation if enabled
-        if self.settings.get("include_tables", True) and processed.get("tables"):
-            content_parts.extend(processed["tables"])
-
-        # Add figure references if enabled
-        if processed.get("figures"):
-            content_parts.extend(processed["figures"])
-
-        # Add images if enabled
-        if self.settings.get("include_images", True) and processed.get("images"):
-            content_parts.extend(processed["images"])
-
-        # Join with proper spacing and clean up
-        combined = "\n\n".join(filter(None, content_parts))
-
-        # Clean up excessive whitespace
-        combined = re.sub(r'\n{3,}', '\n\n', combined)
-        combined = re.sub(r'[ \t]+', ' ', combined)  # Normalize spaces
-
-        return combined.strip()
-
-    def translate_to_english(self, text: str, source_language: str) -> str:
-        """Translate text to English if translation is enabled and available."""
-        if not self.settings.get("auto_translate", True):
-            return text
-
-        if not TRANSLATION_AVAILABLE:
-            logger.warning("Translation requested but argostranslate not available")
-            return text
-
-        try:
-            # Simple translation implementation
-            # In a real implementation, you'd use the actual argostranslate API
-            logger.info(f"Translation from {source_language} to English requested")
-            return text  # Placeholder - implement actual translation
-        except Exception as e:
-            logger.error(f"Translation failed: {e}")
-            return text
-
-    def prepare_documents_for_embedding(self, documents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Prepare documents for embedding using settings configuration."""
-        chunks = []
-
-        for doc in documents:
-            text = doc.get("text", "")
-            metadata = doc.get("metadata", {})
-
-            min_length = self.settings.get("min_content_length", 100)
-            if not text or len(text.strip()) < min_length:
-                continue
-
-            # Create chunks using text splitter
-            chunk_texts = self.text_splitter.split_text(text)
-
-            for i, chunk_text in enumerate(chunk_texts):
-                if len(chunk_text.strip()) < 50:
-                    continue
-
-                chunk_metadata = metadata.copy()
-                chunk_metadata.update({
-                    "chunk_id": i,
-                    "chunk_count": len(chunk_texts),
-                    "chunk_length": len(chunk_text),
-                })
-
-                chunks.append({
-                    "text": chunk_text,
-                    "metadata": chunk_metadata
-                })
-
-        return chunks
-
-    def create_chunks_from_text(self, text: str, metadata: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Create chunks from text using settings configuration."""
-        min_length = self.settings.get("min_content_length", 100)
-        if not text or len(text.strip()) < min_length:
-            return []
-
-        chunk_texts = self.text_splitter.split_text(text)
-        chunks = []
-
-        for i, chunk_text in enumerate(chunk_texts):
-            if len(chunk_text.strip()) < 50:
-                continue
-
-            chunk_metadata = metadata.copy()
-            chunk_metadata.update({
-                "chunk_id": i,
-                "chunk_count": len(chunk_texts),
-                "chunk_length": len(chunk_text),
-            })
-
-            chunks.append({
-                "text": chunk_text,
-                "metadata": chunk_metadata
-            })
-
-        return chunks
-
-    def update_settings(self, new_settings: Dict[str, Any]):
-        """Update settings at runtime."""
-        self.settings.update(new_settings)
-        logger.info(f"DocumentProcessor: Updated {len(new_settings)} settings")
-
-        # Recreate text splitter if chunk settings changed
-        if any(key in new_settings for key in ["chunk_size", "chunk_overlap"]):
-            self.text_splitter = RecursiveCharacterTextSplitter(
-                chunk_size=self.settings["chunk_size"],
-                chunk_overlap=self.settings["chunk_overlap"],
-                separators=["\n\n\n", "\n\n", "\n# ", "\n## ", "\n", ". ", "! ", "? ", " ", ""]
-            )
+        return "nl" if dutch_score > english_score else "en"
