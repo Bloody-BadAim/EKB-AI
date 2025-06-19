@@ -301,4 +301,4 @@ class DocumentProcessor:
 
         except Exception as e:
             logger.exception("Exception in extract_images")
-            return
+            return []

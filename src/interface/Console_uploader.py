@@ -168,6 +168,17 @@ def process_all_pdfs_in_directory():
         file_handler = FileHandler()
         settings = file_handler.read_data(file_path=str(PROJECT_ROOT / "src" /"settings.json"))
 
+        def get_pdf_files_from_directory(directory):
+            """
+            Returns a list of all PDF file paths in the given directory and its subdirectories.
+            """
+            pdf_files = []
+            for root, _, files in os.walk(directory):
+                for file in files:
+                    if file.lower().endswith('.pdf'):
+                        pdf_files.append(os.path.join(root, file))
+            return pdf_files
+
         pdf_files = get_pdf_files_from_directory(data_directory)
         for pdf_file in pdf_files:
             print(f"Processing file: {pdf_file}")
