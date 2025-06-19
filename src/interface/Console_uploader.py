@@ -95,24 +95,6 @@ def process_and_store_images_from_pdf(pdf_path, settings, page_texts):
         logger.exception("Exception in process_and_store_images_from_pdf")
         print(f"Error processing and storing images: {e}")
 
-def get_home_directory():
-    """Returns the home directory of the current user."""
-    return os.path.expanduser("~")
-
-
-def get_pdf_files_from_directory(directory_path):
-    """
-    Retrieves all PDF files from the specified directory.
-
-    Args:
-        directory_path (str): The path of the directory to get PDF files from.
-
-    Returns:
-        list: A list of paths to PDF files found in the specified directory.
-    """
-    return [os.path.join(directory_path, file) for file in os.listdir(directory_path) if file.endswith(".pdf")]
-
-
 def extract_pdf_information(pdf_path, settings):
     try:
         document_processor = DocumentProcessor(settings)
@@ -183,8 +165,8 @@ def process_all_pdfs_in_directory():
         PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
         data_directory = PROJECT_ROOT / "Data"
 
-    file_handler = FileHandler()
-    settings = file_handler.read_data(file_path=str(PROJECT_ROOT / "src" /"settings.json"))
+        file_handler = FileHandler()
+        settings = file_handler.read_data(file_path=str(PROJECT_ROOT / "src" /"settings.json"))
 
         pdf_files = get_pdf_files_from_directory(data_directory)
         for pdf_file in pdf_files:
