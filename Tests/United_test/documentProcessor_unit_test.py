@@ -244,5 +244,58 @@ class TestDocumentProcessor(unittest.TestCase):
         self.assertTrue(any("Klein 1" in e.text and "Klein 2" in e.text for e in combined))
         self.assertTrue(any("Groot genoeg" in e.text for e in combined))    
 
+    def test_document_processor_qa_smoketest(self):
+        """
+        QA smoketest: run all main methods with minimal valid input to check for exceptions and logging.
+        """
+        try:
+            # Test _clean_text with normal and edge input
+            self.processor._clean_text("Test input")
+            self.processor._clean_text("")
+            self.processor._clean_text(None)
+
+            # Test _detect_language with simple input
+            self.processor._detect_language("Dit is een test.")
+            self.processor._detect_language("This is a test.")
+
+            # Test _parse_text_table with simple table
+            self.processor._parse_text_table("A | B\n1 | 2")
+
+            # Test _parse_html_table with simple HTML
+            html = "<table><tr><th>Col1</th><th>Col2</th></tr><tr><td>A</td><td>B</td></tr></table>"
+            self.processor._parse_html_table(html)
+
+            # Test _combine_small_text_elements with minimal elements
+            from unstructured.documents.elements import NarrativeText
+            elements = [NarrativeText(text="A"), NarrativeText(text="B")]
+            self.processor._combine_small_text_elements(elements)
+
+            # Test _improve_image_description with mock
+            class MockImage:
+                text = "Installatie schema"
+            self.processor._improve_image_description(MockImage())
+
+            # Test _process_table_element with mock
+            class MockTable:
+                def __init__(self, text):
+                    self.text = text
+                    self.metadata = None
+            self.processor._process_table_element(MockTable("A | B\n1 | 2"))
+
+            # Test _process_image_element with mock
+            class MockMeta:
+                image_base64 = "iVBORw0KGgoAAAANSUhEUgAAAAUA"
+                page_number = 1
+                coordinates = (0, 0, 10, 10)
+            class MockImage2:
+                metadata = MockMeta()
+                text = "Test image"
+                image = None
+            self.processor._process_image_element(MockImage2())
+
+            print("QA smoketest: All main methods executed without uncaught exceptions.")
+        except Exception as e:
+            self.fail(f"QA smoketest failed with exception: {e}")
+
 if __name__ == '__main__':
     unittest.main()

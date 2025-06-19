@@ -146,5 +146,36 @@ class TestVectorStoreManager(unittest.TestCase):
         print(f"Reconstructed images with missing data: {reconstructed}")
         self.assertNotIn("base64", reconstructed[0])
 
+    def test_vectorstoremanager_qa_smoketest(self):
+        """
+        QA smoketest: run main methods with minimal valid input to check for exceptions and logging.
+        """
+        try:
+            # Test _format_db_name
+            self.manager._format_db_name("Test DB 2025!")
+
+            # Test _ensure_json_serializable
+            self.manager._ensure_json_serializable({"a": 1, "b": [1, 2, 3]})
+
+            # Test _serialize_tables with minimal input
+            self.manager._serialize_tables([{"headers": ["A"], "rows": [["1"]], "format": "structured", "raw_text": "A\n1"}])
+
+            # Test _serialize_images with minimal input
+            self.manager._serialize_images([{"base64": "abc123", "description": "desc", "page_number": 1}])
+
+            # Test _reconstruct_images with minimal input
+            self.manager._image_data_store = {"img_0": "abc123"}
+            self.manager._reconstruct_images([{"image_id": "img_0", "has_base64": True, "description": "desc"}])
+
+            # Test _calculate_relevance
+            self.manager._calculate_relevance("test text", "test", {"has_tables": False, "has_images": False, "section": ""})
+
+            # Test get_statistics (should not raise)
+            self.manager.get_statistics()
+
+            print("QA smoketest: All main methods executed without uncaught exceptions.")
+        except Exception as e:
+            self.fail(f"QA smoketest failed with exception: {e}")
+
 if __name__ == '__main__':
     unittest.main()
