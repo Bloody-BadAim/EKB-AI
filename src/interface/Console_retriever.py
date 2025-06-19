@@ -16,6 +16,7 @@ import warnings
 from io import BytesIO
 from PIL import Image as PILImage
 import shutil
+import logging
 
 from src.utils.VenvManager import VenvManager
 from src.data_access.FileHandler import FileHandler
@@ -25,6 +26,8 @@ from src.services.DocumentProcessor import DocumentProcessor
 # Suppress warnings van langchain
 warnings.filterwarnings("ignore", category=UserWarning, module="langchain_core.vectorstores")
 warnings.filterwarnings("ignore", message="No relevant docs were retrieved.*", category=UserWarning)
+
+logger = logging.getLogger(__name__)
 
 def load_settings(file_path=None):
     """
@@ -36,14 +39,17 @@ def load_settings(file_path=None):
     Returns:
         dict: The settings data from the JSON file.
     """
-    if file_path is None:
-        # Gebruik het absolute pad naar settings.json in de src-map
-        import os
-        PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
-        file_path = os.path.join(PROJECT_ROOT, "src", "settings.json")
-    file_handler = FileHandler()
-    return file_handler.read_data(file_path=file_path)
-
+    try:
+        if file_path is None:
+            # Gebruik het absolute pad naar settings.json in de src-map
+            import os
+            PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
+            file_path = os.path.join(PROJECT_ROOT, "src", "settings.json")
+        file_handler = FileHandler()
+        return file_handler.read_data(file_path=file_path)
+    except Exception as e:
+        logger.exception("Exception in load_settings")
+        return {}
 
 def initialize_vectorstore(folder_path, settings):
     """
@@ -56,20 +62,23 @@ def initialize_vectorstore(folder_path, settings):
     Returns:
         retriever: The retriever object used to query the vector store.
     """
-    vectorstoremanager = VectorStoreManager(settings)
-    vectorstore = vectorstoremanager.load_vector_db(
-        folder_path=folder_path,
-        embeddings_model=settings["embeddings name"]
-    )
+    try:
+        vectorstoremanager = VectorStoreManager(settings)
+        vectorstore = vectorstoremanager.load_vector_db(
+            folder_path=folder_path,
+            embeddings_model=settings["embeddings name"]
+        )
 
-    return vectorstore.as_retriever(
-        search_type=settings["retriever search type"],
-        search_kwargs={
-            "k": settings["retriever k value"],
-            'score_threshold': settings["retriever score threshold"]
-        }
-    )
-
+        return vectorstore.as_retriever(
+            search_type=settings["retriever search type"],
+            search_kwargs={
+                "k": settings["retriever k value"],
+                'score_threshold': settings["retriever score threshold"]
+            }
+        )
+    except Exception as e:
+        logger.exception("Exception in initialize_vectorstore")
+        raise
 
 def translate_and_retrieve(query, retriever):
     """
@@ -82,11 +91,14 @@ def translate_and_retrieve(query, retriever):
     Returns:
         list: A list of relevant documents retrieved from the vector store.
     """
-    translated_query = DocumentProcessor.translate_nl_to_en(query)
-    print("user query: " + translated_query)
+    try:
+        translated_query = DocumentProcessor.translate_nl_to_en(query)
+        print("user query: " + translated_query)
 
-    return retriever.invoke(translated_query)
-
+        return retriever.invoke(translated_query)
+    except Exception as e:
+        logger.exception("Exception in translate_and_retrieve")
+        return []
 
 def update_query_history(query_history, user_input, found_information):
     """
@@ -382,34 +394,45 @@ def handle_query_loop(folder_path, settings):
                 # Leeg de relevante_images map
                 clear_relevant_images_folder(PROJECT_ROOT)
 
-                found_information = translate_and_retrieve(user_input, retriever)
-                query_history = update_query_history(query_history, user_input, found_information)
-                serializable_history = serialize_query_history(query_history)
+                try:
+                    found_information = translate_and_retrieve(user_input, retriever)
+                    query_history = update_query_history(query_history, user_input, found_information)
+                    serializable_history = serialize_query_history(query_history)
 
-                print(f"\nFound {len(found_information)} relevant documents:")
-                for i, doc in enumerate(found_information, 1):
-                    page, file_name = extract_page_and_file(doc)
-                    print(f"{i}. {doc.page_content}...")
-                    print(f"   (pagina: {page}, bestand: {file_name})")
-                    print(file_name, page)
+                    print(f"\nFound {len(found_information)} relevant documents:")
+                    for i, doc in enumerate(found_information, 1):
+                        page, file_name = extract_page_and_file(doc)
+                        print(f"{i}. {doc.page_content}...")
+                        print(f"   (pagina: {page}, bestand: {file_name})")
+                        print(file_name, page)
 
-                    # Download relevante images
-                    page_numbers = parse_page_numbers(page)
-                    save_relevant_images(
-                        file_name,
-                        page_numbers,
-                        PROJECT_ROOT
-                    )
+                        # Download relevante images
+                        page_numbers = parse_page_numbers(page)
+                        save_relevant_images(
+                            file_name,
+                            page_numbers,
+                            PROJECT_ROOT
+                        )
+                except Exception as e:
+                    logger.exception("Exception during query handling")
+                    print(f"Fout tijdens verwerken van de vraag: {e}")
     except KeyboardInterrupt:
         print("\nExiting...")
+    except Exception as e:
+        logger.exception("Exception in handle_query_loop")
+        print(f"Critical error in query loop: {e}")
 
     print("\nQuery history and variables remain available in the debugger.")
 
 if __name__ == "__main__":
-    VenvManager.activate_venv()
-    PROJECT_ROOT = os.path.abspath(os.path.join(__file__, "../../.."))
-    folder_path = os.path.join(
-        PROJECT_ROOT, "pdf--faiss-databases", "Test", "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
-    )
-    settings = load_settings()
-    handle_query_loop(folder_path, settings)
+    try:
+        VenvManager.activate_venv()
+        PROJECT_ROOT = os.path.abspath(os.path.join(__file__, "../../.."))
+        folder_path = os.path.join(
+            PROJECT_ROOT, "pdf--faiss-databases", "Test", "(1 of 1)save_as___24-02-2025___sentence-transformersSLASHall-MiniLM-L6-v2"
+        )
+        settings = load_settings()
+        handle_query_loop(folder_path, settings)
+    except Exception as e:
+        logger.exception("Exception in main")
+        print(f"Critical error: {e}")
