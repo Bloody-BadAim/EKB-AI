@@ -42,6 +42,8 @@ except ImportError as e:
 from src.core.VectorStoreManager import VectorStoreManager
 from src.data_access.FileHandler import FileHandler
 
+logger = logging.getLogger(__name__)
+
 
 def load_settings(settings_path="settings.json"):
     """Load settings with enhanced defaults."""
@@ -51,6 +53,10 @@ def load_settings(settings_path="settings.json"):
         print(f"✓ Loaded settings from {settings_path}")
     except FileNotFoundError:
         print(f"⚠ {settings_path} not found, using optimized defaults")
+        settings = {}
+    except Exception as e:
+        logger.exception(f"Exception in load_settings for {settings_path}")
+        print(f"❌ Error loading settings: {e}")
         settings = {}
 
     # Add enhanced defaults with compatibility checks
@@ -196,6 +202,7 @@ def enhanced_console_uploader():
         print(f"  - Warning messages about 'CropBox' are normal and don't affect functionality")
 
     except Exception as e:
+        logger.exception("Exception in enhanced_console_uploader")
         print(f"❌ Error: {e}")
         import traceback
         traceback.print_exc()
@@ -277,13 +284,18 @@ def enhanced_console_retriever():
 
             # Enhanced query with all features
             print(f"🤔 Processing query...")
-            results = vector_manager.query_vectorstore(
-                path=db_path,
-                query=query,
-                top_k=5,
-                language_filter=None,  # Search all languages
-                auto_translate=True  # Auto-translate Dutch queries
-            )
+            try:
+                results = vector_manager.query_vectorstore(
+                    path=db_path,
+                    query=query,
+                    top_k=5,
+                    language_filter=None,
+                    auto_translate=True
+                )
+            except Exception as e:
+                logger.exception("Exception during query_vectorstore")
+                print(f"❌ Error during query: {e}")
+                continue
 
             if not results:
                 print("❌ No relevant results found")
@@ -357,6 +369,7 @@ def enhanced_console_retriever():
             print("\n" + "=" * 60)
 
     except Exception as e:
+        logger.exception("Exception in enhanced_console_retriever")
         print(f"❌ Error: {e}")
         import traceback
         traceback.print_exc()

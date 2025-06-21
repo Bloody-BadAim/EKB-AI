@@ -26,6 +26,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
+logger = logging.getLogger(__name__)
 
 # Add project root to path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -138,6 +139,7 @@ class CompleteStreamlitRAG:
                     st.session_state.vector_manager = VectorStoreManager(settings)
                     st.success("✅ Multimodal RAG system initialized!")
                 except Exception as e:
+                    logger.exception("Exception during system initialization")
                     st.error(f"❌ Failed to initialize system: {e}")
                     st.stop()
 
@@ -150,7 +152,8 @@ class CompleteStreamlitRAG:
                     settings = json.load(f)
             else:
                 settings = {}
-        except:
+        except Exception as e:
+            logger.exception("Exception in _load_settings")
             settings = {}
 
         # Multimodal-optimized defaults
@@ -329,6 +332,7 @@ class CompleteStreamlitRAG:
                 st.error("❌ Failed to create vectorstore")
 
         except Exception as e:
+            logger.exception("Exception in _process_uploaded_files")
             st.error(f"❌ Error processing files: {e}")
             st.exception(e)
 
@@ -425,6 +429,7 @@ class CompleteStreamlitRAG:
                     st.warning("⚠️ No results found. Try different keywords.")
 
         except Exception as e:
+            logger.exception("Exception in _perform_multimodal_search")
             st.error(f"❌ Search failed: {e}")
             st.exception(e)
 
@@ -508,10 +513,8 @@ class CompleteStreamlitRAG:
 
             if isinstance(table, dict):
                 if table.get("headers") and table.get("rows"):
-                    # Create DataFrame for structured display
                     try:
                         df = pd.DataFrame(table["rows"], columns=table["headers"])
-
                         # Display options
                         col1, col2 = st.columns([3, 1])
                         with col1:
@@ -533,6 +536,7 @@ class CompleteStreamlitRAG:
                             st.caption(f"Size: {len(table['headers'])}×{len(table['rows'])}")
 
                     except Exception as e:
+                        logger.exception("Exception in _display_tables")
                         st.error(f"Error displaying table: {e}")
                         st.code(table.get("raw_text", str(table)), language="text")
                 else:
@@ -582,6 +586,7 @@ class CompleteStreamlitRAG:
                         )
 
                     except Exception as e:
+                        logger.exception("Exception in _display_images")
                         st.error(f"Could not display image: {e}")
                         st.json(image)
                 else:
@@ -653,6 +658,7 @@ class CompleteStreamlitRAG:
                     )
 
         except Exception as e:
+            logger.exception("Exception in _display_vectorstore_info")
             st.error(f"Error loading vectorstore info: {e}")
 
     def _refresh_vectorstore_list(self):
@@ -662,6 +668,7 @@ class CompleteStreamlitRAG:
                 databases = st.session_state.vector_manager.list_databases()
                 st.session_state.vectorstores_list = databases
         except Exception as e:
+            logger.exception("Exception in _refresh_vectorstore_list")
             st.error(f"Error refreshing vectorstore list: {e}")
 
     def _render_manage_tab(self):
@@ -768,6 +775,7 @@ class CompleteStreamlitRAG:
                         st.metric("With Images", multimodal.get("chunks_with_images", 0))
 
         except Exception as e:
+            logger.exception("Exception in _show_detailed_stats")
             st.error(f"Error loading detailed stats: {e}")
 
 
