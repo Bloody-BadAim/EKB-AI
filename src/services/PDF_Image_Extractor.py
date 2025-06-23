@@ -34,13 +34,18 @@ def extract_images_from_pdf(pdf_path: str) -> List[DocImage]:
 
 # Checks if an image is likely zoomed in based on its DPI and width
 def is_likely_zoomed(img: PILImage.Image) -> bool:
-    dpi = img.info.get("dpi", (72, 72))[0]  # default DPI als niet gespecificeerd
-    if dpi < 100:
-        return True
-    width_inch = img.width / dpi
-    if width_inch < 1:  # kleiner dan 1 inch breed
-        return True
-    return False
+    dpi = img.info.get("dpi", (72, 72))[0]
+
+    # If DPI is not available or unreliable, fallback to dimensions
+    if 100 <= dpi <= 600:
+        width_inch = img.width / dpi
+        if width_inch < 1.0:  # Smaller than 1 inch
+            return True
+        return False
+
+    # Dpi is not reliable, check dimensions
+    return img.width < 100 or img.height < 100  # Only consider images smaller than 100 pixels in width or height as zoomed in
+
 
 # Converts a PIL Image to a numpy array and normalizes pixel values
 # the pixel values to a range of 0-1
@@ -78,31 +83,36 @@ def filter_valid_images(doc_images: List[DocImage]) -> List[PILImage.Image]:
 
     for doc_img in doc_images:
         try:
-            # Probeer te converteren naar een PIL image
             if hasattr(doc_img, "image") and isinstance(doc_img.image, PILImage.Image):
                 pil_img = doc_img.image
             elif hasattr(doc_img.metadata, "image_base64"):
                 image_data = base64.b64decode(doc_img.metadata.image_base64)
                 pil_img = PILImage.open(BytesIO(image_data)).convert("RGB")
             else:
+                print("SKIPPED: could not extract image")
                 continue
         except Exception as e:
-            print(f"Error loading image: {e}")
+            print(f"SKIPPED: error decoding image: {e}")
             continue
 
         if is_likely_text_image(pil_img):
+            print("FILTERED: text-like image")
             continue
         if is_likely_zoomed(pil_img):
+            print("FILTERED: zoomed image")
             continue
 
         img_arr = image_to_array(pil_img)
         if is_fragment(img_arr, seen_stats):
+            print("FILTERED: fragment (duplicate-like)")
             continue
 
         seen_stats.append((img_arr.mean(), img_arr.std()))
+        print("✅ ACCEPTED image")
         valid_images.append(pil_img)
 
     return valid_images
+
 
 
 # Example usage:

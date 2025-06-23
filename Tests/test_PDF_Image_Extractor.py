@@ -8,6 +8,9 @@ import base64
 import numpy as np
 from PIL import Image, ImageDraw
 from unittest.mock import patch
+from io import BytesIO
+from unstructured.documents.elements import Image as DocImage
+from types import SimpleNamespace
 
 # Add project root to path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -18,7 +21,8 @@ from src.services.PDF_Image_Extractor import (
     is_likely_text_image,
     is_fragment,
     image_to_array,
-    is_likely_zoomed
+    is_likely_zoomed,
+    filter_valid_images
 )
 
 
@@ -69,7 +73,6 @@ class TestPDFImageExtractor(unittest.TestCase):
         from unstructured.documents.elements import CompositeElement, Image as DocImage
 
         img = DocImage("no_metadata")
-        # no metadata at all
         composite = CompositeElement("block")
         composite.metadata.orig_elements = [img]
         mock_partition.return_value = [composite]
@@ -120,21 +123,67 @@ class TestPDFImageFilterLogic(unittest.TestCase):
         arr_gray = image_to_array(img_gray)
         self.assertEqual(arr_gray.shape, (20, 20, 1))
 
-    def test_zoomed_due_to_low_dpi(self):
-        img = Image.new("RGB", (300, 300), color="white")
-        img.info["dpi"] = (72, 72)
-        self.assertTrue(is_likely_zoomed(img))
-
-    def test_zoomed_due_to_small_physical_width(self):
+    def test_zoomed_due_to_small_dimensions(self):
         img = Image.new("RGB", (80, 80), color="white")
-        img.info["dpi"] = (150, 150)  # 80 px / 150 dpi = 0.53 inch
         self.assertTrue(is_likely_zoomed(img))
 
-    def test_not_zoomed_high_dpi_large_image(self):
-        img = Image.new("RGB", (600, 600), color="white")
-        img.info["dpi"] = (300, 300)
-        self.assertFalse(is_likely_zoomed(img))
+    def test_filter_keeps_valid_image(self):
+        valid_img = Image.new("RGB", (300, 300), color="green")
+        draw = ImageDraw.Draw(valid_img)
+        draw.rectangle((50, 50, 250, 250), fill="black")  # Add contrast
 
+        valid_base64 = base64.b64encode(self.image_to_bytes(valid_img)).decode()
+        doc = DocImage("valid")
+        doc.metadata = SimpleNamespace(image_base64=valid_base64)
+
+        filtered = filter_valid_images([doc])
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0].size, (300, 300))
+
+    def test_filter_removes_zoomed_image(self):
+        zoomed_img = Image.new("RGB", (80, 80), color="white")
+        zoomed_base64 = base64.b64encode(self.image_to_bytes(zoomed_img)).decode()
+        doc = DocImage("zoomed")
+        doc.metadata = SimpleNamespace(image_base64=zoomed_base64)
+
+        filtered = filter_valid_images([doc])
+        self.assertEqual(len(filtered), 0)
+
+    def test_filter_removes_textlike_image(self):
+        text_img = Image.new("L", (300, 300), color=128)
+        text_base64 = base64.b64encode(self.image_to_bytes(text_img)).decode()
+        doc = DocImage("textlike")
+        doc.metadata = SimpleNamespace(image_base64=text_base64)
+
+        filtered = filter_valid_images([doc])
+        self.assertEqual(len(filtered), 0)
+
+    def test_filter_removes_fragment_image(self):
+        # Make two images that are very similar
+        img1 = Image.new("RGB", (300, 300), color="green")
+        draw1 = ImageDraw.Draw(img1)
+        draw1.rectangle((50, 50, 250, 250), fill="black")
+
+        # Make a copy to simulate a fragment
+        img2 = img1.copy()
+
+        base64_img1 = base64.b64encode(self.image_to_bytes(img1)).decode()
+        base64_img2 = base64.b64encode(self.image_to_bytes(img2)).decode()
+
+        doc1 = DocImage("original")
+        doc1.metadata = SimpleNamespace(image_base64=base64_img1)
+        doc2 = DocImage("fragment")
+        doc2.metadata = SimpleNamespace(image_base64=base64_img2)
+
+        filtered = filter_valid_images([doc1, doc2])
+        self.assertEqual(len(filtered), 1)
+
+
+    def image_to_bytes(self, img):
+        """Helper to convert PIL Image to bytes with fixed DPI."""
+        buffer = BytesIO()
+        img.save(buffer, format="PNG", dpi=(300, 300))
+        return buffer.getvalue()
 
 
 if __name__ == "__main__":
