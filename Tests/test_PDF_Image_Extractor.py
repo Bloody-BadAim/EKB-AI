@@ -17,7 +17,8 @@ from src.services.PDF_Image_Extractor import (
     extract_images_from_pdf,
     is_likely_text_image,
     is_fragment,
-    image_to_array
+    image_to_array,
+    is_likely_zoomed
 )
 
 
@@ -118,6 +119,22 @@ class TestPDFImageFilterLogic(unittest.TestCase):
         img_gray = Image.new("L", (20, 20), color=50)
         arr_gray = image_to_array(img_gray)
         self.assertEqual(arr_gray.shape, (20, 20, 1))
+
+    def test_zoomed_due_to_low_dpi(self):
+        img = Image.new("RGB", (300, 300), color="white")
+        img.info["dpi"] = (72, 72)
+        self.assertTrue(is_likely_zoomed(img))
+
+    def test_zoomed_due_to_small_physical_width(self):
+        img = Image.new("RGB", (80, 80), color="white")
+        img.info["dpi"] = (150, 150)  # 80 px / 150 dpi = 0.53 inch
+        self.assertTrue(is_likely_zoomed(img))
+
+    def test_not_zoomed_high_dpi_large_image(self):
+        img = Image.new("RGB", (600, 600), color="white")
+        img.info["dpi"] = (300, 300)
+        self.assertFalse(is_likely_zoomed(img))
+
 
 
 if __name__ == "__main__":

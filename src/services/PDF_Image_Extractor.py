@@ -32,21 +32,37 @@ def extract_images_from_pdf(pdf_path: str) -> List[DocImage]:
         print(f"Error extracting images: {e}")
     return images
 
-# Converts a PIL Image to a base64 string
+# Checks if an image is likely zoomed in based on its DPI and width
+def is_likely_zoomed(img: PILImage.Image) -> bool:
+    dpi = img.info.get("dpi", (72, 72))[0]  # default DPI als niet gespecificeerd
+    if dpi < 100:
+        return True
+    width_inch = img.width / dpi
+    if width_inch < 1:  # kleiner dan 1 inch breed
+        return True
+    return False
+
+# Converts a PIL Image to a numpy array and normalizes pixel values
+# the pixel values to a range of 0-1
+# If the image is grayscale, it adds a new axis to make it 3D.
 def image_to_array(img: PILImage.Image) -> np.ndarray:
     arr = np.array(img).astype(np.float32) / 80.0
     if arr.ndim == 2:  # grayscale
         arr = arr[..., np.newaxis]
     return arr
 
-# Converts a PIL Image to a base64 string
+# Checks if an image is likely a text image based on its contrast
+# and dimensions. If the contrast is low or the width is less than 200 pixels,
+# it is considered a text image.
 def is_likely_text_image(img: PILImage.Image) -> bool:
     grayscale = img.convert("L")
     stat = ImageStat.Stat(grayscale)
     contrast = stat.stddev[0]
     return contrast < 15 or img.width < 200
 
-# Extracts the mean and standard deviation of images in a PDF
+# Checks if an image is a fragment based on its mean and standard deviation
+# compared to a list of known fragment statistics. If the mean and stddev
+# are close to any of the known fragment stats, it is considered a fragment.
 def is_fragment(img_arr: np.ndarray, stats: List[Tuple[float, float]],
                 threshold_mean=0.01, threshold_std=0.01) -> bool:
     mean, std = img_arr.mean(), img_arr.std()
@@ -54,3 +70,44 @@ def is_fragment(img_arr: np.ndarray, stats: List[Tuple[float, float]],
         abs(mean - m) < threshold_mean and abs(std - s) < threshold_std
         for m, s in stats
     )
+
+# Filters out unwanted images using all filter functions
+def filter_valid_images(doc_images: List[DocImage]) -> List[PILImage.Image]:
+    seen_stats = []
+    valid_images = []
+
+    for doc_img in doc_images:
+        try:
+            # Probeer te converteren naar een PIL image
+            if hasattr(doc_img, "image") and isinstance(doc_img.image, PILImage.Image):
+                pil_img = doc_img.image
+            elif hasattr(doc_img.metadata, "image_base64"):
+                image_data = base64.b64decode(doc_img.metadata.image_base64)
+                pil_img = PILImage.open(BytesIO(image_data)).convert("RGB")
+            else:
+                continue
+        except Exception as e:
+            print(f"Error loading image: {e}")
+            continue
+
+        if is_likely_text_image(pil_img):
+            continue
+        if is_likely_zoomed(pil_img):
+            continue
+
+        img_arr = image_to_array(pil_img)
+        if is_fragment(img_arr, seen_stats):
+            continue
+
+        seen_stats.append((img_arr.mean(), img_arr.std()))
+        valid_images.append(pil_img)
+
+    return valid_images
+
+
+# Example usage:
+# doc_images = extract_images_from_pdf("some.pdf") change to your PDF file path
+# This will extract images from the PDF and return a list of DocImage objects.
+
+# Then you can filter them using the filter_valid_images function.
+# filtered_images = filter_valid_images(doc_images)
