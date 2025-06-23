@@ -28,16 +28,9 @@ from src.data_access.FileHandler import FileHandler
 
 
 class VectorStoreManager:
-    """
-    Manages vector stores for RAG pipelines.
-    
-    This class handles the creation, loading, deletion, and updating of vector stores
-    using FAISS as the backend. It processes PDF files to extract text, tables, and images,
-    creates embeddings, and stores them in a searchable format.
-    """
+    """Manages vector stores for RAG pipelines."""
 
     def __init__(self, settings=None):
-        # Default settings
         self.default_settings = {
             "embeddings_model_path": "sentence-transformers/all-MiniLM-L6-v2",
             "database_directory": "pdf--faiss-databases",
@@ -47,26 +40,18 @@ class VectorStoreManager:
             "max_workers": 4,
         }
 
-        # If custom settings are provided, update the default settings
         if settings is not None:
             self.settings = {**self.default_settings, **settings}
         else:
             self.settings = self.default_settings
             
-        # Initialize dependencies
         self.document_processor = DocumentProcessor(settings)
         self.file_handler = FileHandler()
         
-        # Make sure the database directory exists
         os.makedirs(self.settings["database_directory"], exist_ok=True)
 
     def get_embeddings_model(self) -> HuggingFaceEmbeddings:
-        """
-        Initialize and return the embeddings model.
-        
-        Returns:
-            Initialized HuggingFaceEmbeddings instance
-        """
+        """Initialize and return the embeddings model."""
         return HuggingFaceEmbeddings(
             model_name=self.settings["embeddings_model_path"],
             model_kwargs={"device": self.settings["device"]},
@@ -78,81 +63,37 @@ class VectorStoreManager:
 
     def create_vectorstore(self, name: str, pdf_files: List[UploadedFileMimic], 
                           category: str = "default") -> str:
-        """
-        Process PDF files and create a vector store.
-        
-        Args:
-            name: Name for the vector store
-            pdf_files: List of PDF files to process
-            category: Category to organize vector stores (defaults to "default")
-            
-        Returns:
-            Path to the created vector store
-        """
+        """Process PDF files and create a vector store."""
         print(f"Creating vector store: {name}")
         
-        # Format database name with timestamp and model info
         db_name = self._format_db_name(name)
-        
-        # Create database path
         category_path = os.path.join(self.settings["database_directory"], category)
         os.makedirs(category_path, exist_ok=True)
         db_path = os.path.join(category_path, db_name)
         
-        # Check if database already exists
         if os.path.exists(db_path):
             print(f"Database {db_path} already exists. Will update it with new files.")
-            
-            # Get names of files already in the database
             existing_files = self._get_processed_files(db_path)
-            
-            # Filter out files that are already in the database
             new_files = [f for f in pdf_files if f.name not in existing_files]
             
             if not new_files:
                 print("All files are already in the database. No new files to process.")
                 return db_path
             
-            # Load existing database
             vector_store = self.load_vectorstore(db_path)
-            
-            # Process new files
             return self._process_files_and_update_vectorstore(new_files, vector_store, db_path)
         else:
-            # Create new database
             return self._process_files_and_create_vectorstore(pdf_files, db_path)
     
     def _format_db_name(self, name: str) -> str:
-        """
-        Format the database name with timestamp and model info.
-        
-        Args:
-            name: Base name for the database
-            
-        Returns:
-            Formatted database name
-        """
-        # Clean name for filesystem
+        """Format the database name with timestamp and model info."""
         name = re.sub(r'[^\w\-\.]', '_', name)
-        
-        # Add date
         date_str = datetime.datetime.now().strftime("%Y-%m-%d")
-        
-        # Add model info (simplified name)
         model_name = self.settings["embeddings_model_path"].split('/')[-1]
-        
         return f"{name}_{date_str}_{model_name}"
     
     def _get_processed_files(self, db_path: str) -> Set[str]:
-        """
-        Get names of files that are already processed in the database.
-        
-        Args:
-            db_path: Path to the vector store
-            
-        Returns:
-            Set of processed file names
-        """
+        """Get names of files that are already processed in the database."""
         metadata_path = os.path.join(db_path, "metadata.json")
         if os.path.exists(metadata_path):
             with open(metadata_path, 'r') as f:
@@ -161,13 +102,7 @@ class VectorStoreManager:
         return set()
     
     def _update_processed_files(self, db_path: str, file_names: List[str]) -> None:
-        """
-        Update the metadata of processed files.
-        
-        Args:
-            db_path: Path to the vector store
-            file_names: Names of processed files to add
-        """
+        """Update the metadata of processed files."""
         metadata_path = os.path.join(db_path, "metadata.json")
         metadata = {}
         
@@ -186,42 +121,21 @@ class VectorStoreManager:
     
     def _process_files_and_create_vectorstore(self, pdf_files: List[UploadedFileMimic], 
                                              db_path: str) -> str:
-        """
-        Process PDF files and create a new vector store.
-        
-        Args:
-            pdf_files: List of PDF files to process
-            db_path: Path where to save the vector store
-            
-        Returns:
-            Path to the created vector store
-        """
-        # Process PDFs
+        """Process PDF files and create a new vector store."""
         processed_results = self.document_processor.process_multiple_pdfs(pdf_files)
-        
-        # Prepare documents for embedding
         chunked_docs = self.document_processor.prepare_documents_for_embedding(processed_results)
-        
-        # Initialize embeddings model
         embeddings_model = self.get_embeddings_model()
         
-        # Create vector store
         documents = [
             Document(page_content=chunk["text"], metadata=chunk["metadata"])
             for chunk in chunked_docs
         ]
         
-        # Create vector store
         if documents:
             vector_store = FAISS.from_documents(documents, embeddings_model)
-            
-            # Save vector store
             os.makedirs(db_path, exist_ok=True)
             vector_store.save_local(db_path)
-            
-            # Save metadata
             self._update_processed_files(db_path, [pdf.name for pdf in pdf_files])
-            
             print(f"Vector store created with {len(documents)} chunks at {db_path}")
             return db_path
         else:
@@ -230,39 +144,19 @@ class VectorStoreManager:
     
     def _process_files_and_update_vectorstore(self, pdf_files: List[UploadedFileMimic], 
                                              vector_store: FAISS, db_path: str) -> str:
-        """
-        Process PDF files and update an existing vector store.
-        
-        Args:
-            pdf_files: List of PDF files to process
-            vector_store: Existing vector store to update
-            db_path: Path where to save the updated vector store
-            
-        Returns:
-            Path to the updated vector store
-        """
-        # Process PDFs
+        """Process PDF files and update an existing vector store."""
         processed_results = self.document_processor.process_multiple_pdfs(pdf_files)
-        
-        # Prepare documents for embedding
         chunked_docs = self.document_processor.prepare_documents_for_embedding(processed_results)
         
-        # Create documents
         documents = [
             Document(page_content=chunk["text"], metadata=chunk["metadata"])
             for chunk in chunked_docs
         ]
         
-        # Update vector store
         if documents:
             vector_store.add_documents(documents)
-            
-            # Save vector store
             vector_store.save_local(db_path)
-            
-            # Save metadata
             self._update_processed_files(db_path, [pdf.name for pdf in pdf_files])
-            
             print(f"Vector store updated with {len(documents)} new chunks at {db_path}")
             return db_path
         else:
@@ -270,15 +164,7 @@ class VectorStoreManager:
             return db_path
 
     def load_vectorstore(self, path: str) -> Optional[FAISS]:
-        """
-        Load a vector store from disk.
-        
-        Args:
-            path: Path to the vector store
-            
-        Returns:
-            Loaded FAISS vector store or None if not found
-        """
+        """Load a vector store from disk."""
         if not os.path.exists(path):
             print(f"Vector store not found at {path}")
             return None
@@ -293,15 +179,7 @@ class VectorStoreManager:
             return None
     
     def delete_vectorstore(self, path: str) -> bool:
-        """
-        Delete a vector store.
-        
-        Args:
-            path: Path to the vector store
-            
-        Returns:
-            True if deleted successfully, False otherwise
-        """
+        """Delete a vector store."""
         if not os.path.exists(path):
             print(f"Vector store not found at {path}")
             return False
@@ -315,41 +193,28 @@ class VectorStoreManager:
             return False
     
     def list_vectorstores(self, category: str = None) -> List[Dict[str, Any]]:
-        """
-        List available vector stores.
-        
-        Args:
-            category: Optional category to filter by
-            
-        Returns:
-            List of vector store information dictionaries
-        """
+        """List available vector stores."""
         stores = []
-        
         base_dir = self.settings["database_directory"]
         
         if category:
             categories = [category]
         else:
-            # List all categories
             categories = [d for d in os.listdir(base_dir) 
                          if os.path.isdir(os.path.join(base_dir, d))]
         
         for cat in categories:
             cat_path = os.path.join(base_dir, cat)
             
-            # Skip if not a directory
             if not os.path.isdir(cat_path):
                 continue
                 
             for db_name in os.listdir(cat_path):
                 db_path = os.path.join(cat_path, db_name)
                 
-                # Skip if not a directory
                 if not os.path.isdir(db_path):
                     continue
                 
-                # Get metadata
                 metadata_path = os.path.join(db_path, "metadata.json")
                 metadata = {}
                 if os.path.exists(metadata_path):
@@ -369,29 +234,16 @@ class VectorStoreManager:
                     ).isoformat()
                 })
         
-        # Sort by last modified time, newest first
         stores.sort(key=lambda x: x["last_modified"], reverse=True)
-        
         return stores
     
     def query_vectorstore(self, path: str, query: str, top_k: int = 5) -> List[Dict[str, Any]]:
-        """
-        Query a vector store.
-        
-        Args:
-            path: Path to the vector store
-            query: Query string
-            top_k: Number of results to return
-            
-        Returns:
-            List of query results with text and metadata
-        """
+        """Query a vector store."""
         vector_store = self.load_vectorstore(path)
         if not vector_store:
             return []
         
         try:
-            # Perform the similarity search
             docs_with_scores = vector_store.similarity_search_with_score(query, k=top_k)
             
             results = []
@@ -399,7 +251,7 @@ class VectorStoreManager:
                 results.append({
                     "text": doc.page_content,
                     "metadata": doc.metadata,
-                    "score": float(score)  # Convert to float for JSON serialization
+                    "score": float(score)
                 })
             
             return results
@@ -409,18 +261,7 @@ class VectorStoreManager:
     
     def merge_vectorstores(self, paths: List[str], output_name: str, 
                           output_category: str = "merged") -> str:
-        """
-        Merge multiple vector stores into a new one.
-        
-        Args:
-            paths: List of paths to vector stores to merge
-            output_name: Name for the merged vector store
-            output_category: Category for the merged vector store
-            
-        Returns:
-            Path to the merged vector store
-        """
-        # Load all vector stores
+        """Merge multiple vector stores into a new one."""
         vector_stores = [self.load_vectorstore(path) for path in paths]
         vector_stores = [vs for vs in vector_stores if vs is not None]
         
@@ -428,36 +269,24 @@ class VectorStoreManager:
             print("No valid vector stores to merge")
             return ""
         
-        # Format database name with timestamp and model info
         db_name = self._format_db_name(output_name)
-        
-        # Create database path
         category_path = os.path.join(self.settings["database_directory"], output_category)
         os.makedirs(category_path, exist_ok=True)
         db_path = os.path.join(category_path, db_name)
         
-        # Merge vector stores
         print(f"Merging {len(vector_stores)} vector stores...")
         
-        # Start with the first vector store
         merged_vs = vector_stores[0]
         
-        # Add documents from other vector stores
         for i, vs in enumerate(vector_stores[1:], 1):
             print(f"Merging vector store {i}/{len(vector_stores)-1}...")
-            
-            # Get all documents from the vector store
-            retriever = vs.as_retriever(search_kwargs={"k": 1000000})  # Get all documents
-            docs = retriever.get_relevant_documents("")  # Empty query to get all docs
-            
-            # Add documents to the merged vector store
+            retriever = vs.as_retriever(search_kwargs={"k": 1000000})
+            docs = retriever.get_relevant_documents("")
             merged_vs.add_documents(docs)
         
-        # Save the merged vector store
         os.makedirs(db_path, exist_ok=True)
         merged_vs.save_local(db_path)
         
-        # Save metadata
         combined_files = []
         for path in paths:
             metadata_path = os.path.join(path, "metadata.json")
@@ -470,7 +299,6 @@ class VectorStoreManager:
                     pass
         
         self._update_processed_files(db_path, combined_files)
-        
         print(f"Vector stores merged at {db_path}")
         return db_path
     
@@ -693,20 +521,16 @@ class VectorStoreManager:
                                      nr_file_processing: List[int] = [1], total_files: int = 1) -> Optional[FAISS]:
         """Create a vector store from PDF documents."""
         try:
-            # Process documents
             processed_docs = []
             for pdf_doc in pdf_docs:
-                # Process the PDF to get text, tables, and images
                 text_content, last_updated = self.document_processor.process_pdf_text(pdf_doc)
                 
-                # Create chunks from the processed content
                 chunks = self.document_processor.create_chunks_from_text(
                     text_content,
                     pdf_doc.name,
                     last_updated or datetime.datetime.now()
                 )
                 
-                # Create documents for each chunk
                 for chunk in chunks:
                     doc = Document(
                         page_content=chunk,
@@ -717,20 +541,16 @@ class VectorStoreManager:
                     )
                     processed_docs.append(doc)
 
-            # Create or update vector store
             if processed_docs:
                 if previous_vectorstore:
-                    # Add new documents to existing vector store
                     previous_vectorstore.add_documents(processed_docs)
                     vectorstore = previous_vectorstore
                 else:
-                    # Create new vector store
                     vectorstore = self.create_vectorstore_from_chunks(
                         [doc.page_content for doc in processed_docs],
                         embeddings_model_instance
                     )
 
-                # Save the vector store if needed
                 if save_as and department_to_save:
                     self.handle_results(
                         vectorstore,
@@ -749,13 +569,7 @@ class VectorStoreManager:
             return None
 
     def create_vectorstore_from_pdf(self, pdf_files: List[UploadedFileMimic], document_processor: DocumentProcessor):
-        """
-        Create a vector store from PDFs by processing text, tables, and images.
-
-        Args:
-            pdf_files (List[UploadedFileMimic]): List of PDF files to process.
-            document_processor (DocumentProcessor): Instance of DocumentProcessor to extract data.
-        """
+        """Create a vector store from PDFs by processing text, tables, and images."""
         all_text_chunks = []
         all_table_chunks = []
         all_image_metadata = []
@@ -763,31 +577,25 @@ class VectorStoreManager:
         for pdf_file in pdf_files:
             print(f"Processing file: {pdf_file.name}")
             try:
-                # Process the PDF to extract text, tables, and images
                 processed_data = document_processor.process_pdf(pdf_file)
 
-                # Extract text chunks
                 text_chunks = document_processor.create_chunks_from_text(
                     processed_data["text"], pdf_file.name, processed_data["last_updated"]
                 )
                 all_text_chunks.extend(text_chunks)
 
-                # Extract table chunks
                 table_chunks = [document_processor.remove_patterns(table) for table in processed_data["tables"]]
                 all_table_chunks.extend(table_chunks)
 
-                # Extract image metadata
                 all_image_metadata.extend(processed_data["images"])
 
             except Exception as e:
                 print(f"Error processing file {pdf_file.name}: {e}")
 
-        # Create embeddings for text and tables
         embeddings_model = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
         text_vectorstore = self.create_vectorstore_from_chunks(all_text_chunks, embeddings_model)
         table_vectorstore = self.create_vectorstore_from_chunks(all_table_chunks, embeddings_model)
 
-        # Combine text and table vector stores
         final_vectorstore = None
         if text_vectorstore and table_vectorstore:
             text_vectorstore.merge_from(table_vectorstore)
@@ -797,12 +605,10 @@ class VectorStoreManager:
         elif table_vectorstore:
             final_vectorstore = table_vectorstore
 
-        # Add image metadata to the vector store
         if final_vectorstore and all_image_metadata:
             for image_data in all_image_metadata:
                 final_vectorstore.add_document({"content": image_data, "type": "image"})
 
-        # Save the final vector store
         if final_vectorstore:
             self.save_vectorstore(final_vectorstore)
             print("Vector store created and saved successfully!")
@@ -813,7 +619,6 @@ class VectorStoreManager:
                                        embeddings_model_instance: HuggingFaceEmbeddings) -> Optional[FAISS]:
         """Create a vector store from text chunks."""
         try:
-            # Create documents from chunks with metadata
             documents = [
                 Document(
                     page_content=chunk,
@@ -821,9 +626,7 @@ class VectorStoreManager:
                 ) for i, chunk in enumerate(text_chunks)
             ]
             
-            # Create vector store with progress tracking
             with tqdm(total=len(documents), desc="Creating embeddings", unit="chunk") as pbar:
-                # Create the vector store
                 vectorstore = FAISS.from_documents(
                     documents,
                     embeddings_model_instance

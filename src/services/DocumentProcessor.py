@@ -13,9 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from typing import List, Dict, Tuple, Optional, Union, Any, Set
 
-
 from unstructured.documents.elements import (
- Element, CompositeElement, NarrativeText, Table, Image
+    Element, CompositeElement, NarrativeText, Table, Image
 )
 from unstructured.partition.pdf import partition_pdf
 from src.data_access.UploadedFileMimic import UploadedFileMimic
