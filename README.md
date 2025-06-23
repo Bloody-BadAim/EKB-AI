@@ -52,7 +52,7 @@ pandas==2.1.4
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/yourusername/enhanced-rag-system.git
+git clone <LINK>
 cd enhanced-rag-system
 ```
 
@@ -300,8 +300,6 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - Unstructured.io for multimodal extraction
 - FAISS team for vector search
 - Streamlit for the web framework
-
-## 📞 Support
 
 
 ---

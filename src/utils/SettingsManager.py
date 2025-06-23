@@ -163,7 +163,7 @@ class SettingsManager:
 
         # Look for settings.json in current directory and up to 3 parent directories
         current_dir = Path.cwd()
-        for _ in range(4):  # Current + 3 parents
+        for _ in range(3):  # Current + 2 parents
             settings_path = current_dir / "settings.json"
             if settings_path.exists():
                 logger.info(f"Found settings.json at: {settings_path}")

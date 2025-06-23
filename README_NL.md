@@ -301,12 +301,6 @@ Dit project is gelicentieerd onder de MIT-licentie - zie het LICENSE-bestand voo
 - FAISS team voor vector search
 - Streamlit voor het webframework
 
-## 📞 Ondersteuning
-
-- **Problemen**: [GitHub Issues](https://github.com/jouwnaam/verbeterd-rag-systeem/issues)
-- **Discussies**: [GitHub Discussions](https://github.com/jouwnaam/verbeterd-rag-systeem/discussions)
-- **E-mail**: ondersteuning@voorbeeld.nl
-
 ---
 
 **Opmerking**: Dit systeem verwerkt documenten lokaal en stuurt geen gegevens naar externe services. Alle verwerking gebeurt op uw eigen infrastructuur voor maximale privacy en beveiliging.

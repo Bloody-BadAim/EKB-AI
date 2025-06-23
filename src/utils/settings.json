@@ -28,9 +28,9 @@
     "quality_threshold": 0.6,
     "enable_deduplication": false,
 
-    "enable_caching": false,
-    "cache_processed_pdfs": false,
-    "cache_embeddings_to_disk": false,
+    "enable_caching": true,
+    "cache_processed_pdfs": true,
+    "cache_embeddings_to_disk": true,
 
     "embeddings_model_path": "sentence-transformers/all-MiniLM-L6-v2",
     "device": "cuda",

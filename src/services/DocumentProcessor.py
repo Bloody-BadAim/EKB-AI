@@ -1,4 +1,9 @@
 #!/usr/bin/env python3
+"""
+Enhanced DocumentProcessor with comprehensive caching support
+Integrates with CacheManager for multi-level caching of PDF processing
+"""
+
 import base64
 import os
 import re
@@ -11,6 +16,8 @@ from typing import List, Dict, Any, Optional
 import warnings
 import json
 import unicodedata
+import time
+import hashlib
 
 # Unstructured imports
 from unstructured.partition.pdf import partition_pdf
@@ -38,6 +45,15 @@ except ImportError:
 from src.data_access.UploadedFileMimic import UploadedFileMimic
 from src.utils.SettingsManager import load_component_settings
 
+# Import our cache manager
+try:
+    from src.utils.CacheManager import get_cache_manager
+
+    CACHE_AVAILABLE = True
+except ImportError:
+    CACHE_AVAILABLE = False
+    print("⚠️ CacheManager not available - caching disabled")
+
 # Suppress warnings
 warnings.filterwarnings("ignore", message="CropBox missing")
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -46,10 +62,10 @@ logger = logging.getLogger(__name__)
 
 
 class DocumentProcessor:
-    """Streamlined document processor focused on reliable extraction."""
+    """Enhanced document processor with comprehensive caching."""
 
     def __init__(self, custom_settings: Optional[Dict[str, Any]] = None):
-        """Initialize DocumentProcessor with settings."""
+        """Initialize DocumentProcessor with caching support."""
         self.settings = load_component_settings("DocumentProcessor", custom_settings)
 
         # Ensure key settings are available
@@ -63,12 +79,27 @@ class DocumentProcessor:
             "combine_text_under_n_chars": 500,
             "clean_text": True,
             "auto_detect_language": True,
-            "ocr_strategy": "auto"
+            "ocr_strategy": "auto",
+            "enable_caching": True,
+            "cache_directory": "cache"
         }
 
         for key, value in defaults.items():
             if key not in self.settings:
                 self.settings[key] = value
+
+        # Initialize cache manager if available
+        self.cache_manager = None
+        if CACHE_AVAILABLE and self.settings.get("enable_caching", True):
+            try:
+                self.cache_manager = get_cache_manager(
+                    cache_dir=self.settings.get("cache_directory", "cache"),
+                    settings=self.settings
+                )
+                logger.info("✅ Caching enabled with CacheManager")
+            except Exception as e:
+                logger.warning(f"Failed to initialize cache manager: {e}")
+                self.cache_manager = None
 
         # Initialize text splitter
         self.text_splitter = RecursiveCharacterTextSplitter(
@@ -77,31 +108,66 @@ class DocumentProcessor:
             separators=["\n\n\n", "\n\n", "\n# ", "\n## ", "\n", ". ", "! ", "? ", " ", ""]
         )
 
-    def process_pdf(self, pdf_file: UploadedFileMimic) -> Dict[str, Any]:
-        """Process PDF and return structured multimodal content."""
-        logger.info(f"Processing: {pdf_file.name}")
+        # Processing statistics
+        self.stats = {
+            "files_processed": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "total_processing_time": 0.0,
+            "average_processing_time": 0.0
+        }
 
+    def process_pdf(self, pdf_file: UploadedFileMimic) -> Dict[str, Any]:
+        """Process PDF with comprehensive caching support."""
+        start_time = time.time()
+
+        logger.info(f"🔄 Processing: {pdf_file.name}")
+
+        # Read file content
+        pdf_file.seek(0)
+        pdf_content = pdf_file.read()
+        pdf_file.seek(0)
+
+        # Basic validation
+        if len(pdf_content) < 100:
+            raise ValueError(f"PDF file {pdf_file.name} is too small or empty")
+        if not pdf_content.startswith(b'%PDF'):
+            raise ValueError(f"File {pdf_file.name} does not appear to be a valid PDF")
+
+        # Create file metadata
         metadata = {
             "filename": pdf_file.name,
-            "filesize": len(pdf_file.read()),
+            "filesize": len(pdf_content),
             "processed_date": datetime.datetime.now().isoformat(),
         }
 
-        pdf_file.seek(0)
+        # Check cache first
+        if self.cache_manager:
+            cached_result = self.cache_manager.get_cached_file_processing(pdf_content, pdf_file.name)
+            if cached_result:
+                processing_time = time.time() - start_time
+                logger.info(f"⚡ Cache HIT for {pdf_file.name} ({processing_time:.2f}s)")
+
+                self.stats["cache_hits"] += 1
+                self.stats["files_processed"] += 1
+                self._update_processing_stats(processing_time)
+
+                # Update metadata timestamp
+                cached_result["metadata"]["last_accessed"] = datetime.datetime.now().isoformat()
+                return cached_result
+
+        # Cache miss - process the file
+        logger.info(f"💾 Cache MISS for {pdf_file.name} - processing...")
+        self.stats["cache_misses"] += 1
 
         try:
-            pdf_content = pdf_file.read()
-
-            if len(pdf_content) < 100:
-                raise ValueError(f"PDF file {pdf_file.name} is too small or empty")
-            if not pdf_content.startswith(b'%PDF'):
-                raise ValueError(f"File {pdf_file.name} does not appear to be a valid PDF")
-
             with BytesIO(pdf_content) as pdf_stream:
                 # Extract content with tables and images
+                logger.info(f"🔍 Extracting content from {pdf_file.name}")
                 elements = self._extract_content(pdf_stream)
 
                 # Process into multimodal chunks
+                logger.info(f"🧩 Creating multimodal chunks for {pdf_file.name}")
                 processed_chunks = self._create_multimodal_chunks(elements)
 
                 # Extract full text
@@ -121,26 +187,63 @@ class DocumentProcessor:
                     all_tables.extend(chunk.get("tables", []))
                     all_images.extend(chunk.get("images", []))
 
-                logger.info(f"Processed {pdf_file.name}: {len(processed_chunks)} chunks, "
-                            f"{len(all_tables)} tables, {len(all_images)} images")
+                processing_time = time.time() - start_time
 
-                return {
+                # Create final result
+                result = {
                     "text": full_text,
                     "tables": all_tables,
                     "images": all_images,
                     "chunks": processed_chunks,
                     "metadata": metadata,
+                    "processing_time": processing_time,
+                    "cache_status": "miss"
                 }
 
+                # Cache the result
+                if self.cache_manager:
+                    try:
+                        cache_success = self.cache_manager.cache_file_processing(
+                            pdf_content, pdf_file.name, result
+                        )
+                        if cache_success:
+                            logger.info(f"💾 Cached processing result for {pdf_file.name}")
+                        else:
+                            logger.warning(f"⚠️ Failed to cache result for {pdf_file.name}")
+                    except Exception as e:
+                        logger.warning(f"Cache save failed for {pdf_file.name}: {e}")
+
+                logger.info(f"✅ Processed {pdf_file.name}: {len(processed_chunks)} chunks, "
+                            f"{len(all_tables)} tables, {len(all_images)} images ({processing_time:.2f}s)")
+
+                self.stats["files_processed"] += 1
+                self._update_processing_stats(processing_time)
+
+                return result
+
         except Exception as e:
-            logger.error(f"Error processing {pdf_file.name}: {e}")
+            processing_time = time.time() - start_time
+            logger.error(f"❌ Error processing {pdf_file.name}: {e}")
+            self.stats["files_processed"] += 1
+            self._update_processing_stats(processing_time)
+
             return {
                 "text": "",
                 "tables": [],
                 "images": [],
                 "chunks": [],
                 "metadata": metadata,
+                "processing_time": processing_time,
+                "cache_status": "error"
             }
+
+    def _update_processing_stats(self, processing_time: float):
+        """Update processing statistics."""
+        self.stats["total_processing_time"] += processing_time
+        if self.stats["files_processed"] > 0:
+            self.stats["average_processing_time"] = (
+                    self.stats["total_processing_time"] / self.stats["files_processed"]
+            )
 
     def _extract_content(self, pdf_stream: BytesIO) -> List[Any]:
         """Extract content from PDF with proper image and table extraction."""
@@ -159,17 +262,14 @@ class DocumentProcessor:
             "skip_infer_table_types": [],
             "pdf_infer_table_structure": True,
             "languages": ["nld", "eng"],
-
         }
 
         try:
             elements = partition_pdf(file=pdf_stream, **{**base_params})
 
             if elements:
-                logger.info(f"Successfully extracted {len(elements)} elements using hi_res strategy")
-
+                logger.debug(f"Successfully extracted {len(elements)} elements using hi_res strategy")
                 elements = self._combine_small_text_elements(elements)
-
                 return elements
 
         except Exception as e:
@@ -189,7 +289,7 @@ class DocumentProcessor:
             elements = partition_pdf(file=pdf_stream, **{**base_params, **strategy_params})
 
             if elements:
-                logger.info(f"Successfully extracted {len(elements)} elements using fast strategy")
+                logger.debug(f"Successfully extracted {len(elements)} elements using fast strategy")
                 return elements
 
         except Exception as e:
@@ -247,7 +347,7 @@ class DocumentProcessor:
                     current_chunk["text"] += f"\n[Image {len(current_chunk['images'])}: {improved_description}]\n"
                 continue
 
-            # Handle tables (existing code)
+            # Handle tables
             elif isinstance(element, Table) and self.settings.get("include_tables", True):
                 table_data = self._process_table_element(element)
                 if table_data:
@@ -587,7 +687,6 @@ class DocumentProcessor:
 
         # Apply unstructured cleaners
         text = clean_extra_whitespace(text)
-        # text = clean_non_ascii_chars(text)  # Not needed anymore
 
         # Custom cleaning
         text = re.sub(r'[|]{2,}', ' ', text)
@@ -622,3 +721,27 @@ class DocumentProcessor:
         english_score = len(words & english_words)
 
         return "nl" if dutch_score > english_score else "en"
+
+    def get_processing_stats(self) -> Dict[str, Any]:
+        """Get detailed processing statistics including cache performance."""
+        cache_stats = {}
+        if self.cache_manager:
+            cache_stats = self.cache_manager.get_cache_stats()
+
+        total_requests = self.stats["cache_hits"] + self.stats["cache_misses"]
+        cache_hit_rate = (self.stats["cache_hits"] / total_requests) if total_requests > 0 else 0
+
+        return {
+            "processing": self.stats.copy(),
+            "cache_hit_rate": cache_hit_rate,
+            "cache_manager_stats": cache_stats,
+            "caching_enabled": self.cache_manager is not None
+        }
+
+    def clear_cache(self, cache_type: str = "all"):
+        """Clear processing cache."""
+        if self.cache_manager:
+            self.cache_manager.clear_cache(cache_type)
+            logger.info(f"Cleared {cache_type} cache")
+        else:
+            logger.warning("No cache manager available")
