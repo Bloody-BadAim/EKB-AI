@@ -7,7 +7,6 @@ import torch
 # Voeg de projectroot toe aan sys.path
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
 sys.path.insert(0, PROJECT_ROOT)
-
 from src.utils.VenvManager import VenvManager
 from src.services.DocumentProcessor import DocumentProcessor
 from src.data_access.FileHandler import FileHandler
