@@ -16,7 +16,7 @@ A high-performance Retrieval-Augmented Generation (RAG) system with advanced mul
 - **Language-specific Processing**: Optimized handling for Dutch technical manuals
 
 ### ⚡ Performance Optimizations
-- **10x Faster Processing**: Smart caching and parallel processing
+- **Faster Processing**: Smart caching and parallel processing
 - **GPU Acceleration**: CUDA support for embeddings and LLM inference
 - **Incremental Updates**: Add new documents without reprocessing existing ones
 - **Intelligent Deduplication**: Remove redundant content while preserving unique information
@@ -281,14 +281,6 @@ manager = VectorStoreManager(custom_settings)
    apt-get install tesseract-ocr-nld  # Dutch
    apt-get install tesseract-ocr-eng  # English
    ```
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit changes (`git commit -m 'Add amazing feature'`)
-4. Push to branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
 
 ## 📄 License
 
