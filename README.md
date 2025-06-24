@@ -156,6 +156,7 @@ enhanced-rag-system/
 ├── Interface/
 │   └── Pages/
 │       └── streamlit_rag_interface.py # Web interface
+│       └── enhanced_console_scripts.py # Console interface
 ├── Scripts/
 │   └── enhanced_console_scripts.py    # CLI tools
 ├── Data/                              # PDF storage
@@ -292,9 +293,6 @@ This project is licensed under the MIT License - see the LICENSE file for detail
 - Unstructured.io for multimodal extraction
 - FAISS team for vector search
 - Streamlit for the web framework
-
-## 📞 Support
-
 
 ---
 

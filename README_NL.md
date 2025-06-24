@@ -156,6 +156,7 @@ verbeterd-rag-systeem/
 ├── Interface/
 │   └── Pages/
 │       └── streamlit_rag_interface.py # Webinterface
+│       └── enhanced_console_scripts.py # Console interface
 ├── Scripts/
 │   └── enhanced_console_scripts.py    # CLI-tools
 ├── Data/                              # PDF-opslag
@@ -293,11 +294,6 @@ Dit project is gelicentieerd onder de MIT-licentie - zie het LICENSE-bestand voo
 - FAISS team voor vector search
 - Streamlit voor het webframework
 
-## 📞 Ondersteuning
-
-- **Problemen**: [GitHub Issues](https://github.com/jouwnaam/verbeterd-rag-systeem/issues)
-- **Discussies**: [GitHub Discussions](https://github.com/jouwnaam/verbeterd-rag-systeem/discussions)
-- **E-mail**: ondersteuning@voorbeeld.nl
 
 ---
 
