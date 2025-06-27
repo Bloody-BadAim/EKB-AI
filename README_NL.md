@@ -153,6 +153,7 @@ verbeterd-rag-systeem/
 │   └── utils/
 │       ├── SettingsManager.py        # Configuratiebeheer
 │       └── ConfigManager.py          # Runtime configuratie
+│       └── ModelCacheManager.py      # Model caching
 ├── Interface/
 │   └── Pages/
 │       └── streamlit_rag_interface.py # Webinterface
@@ -244,15 +245,7 @@ aangepaste_instellingen = {
 manager = VectorStoreManager(aangepaste_instellingen)
 ```
 
-## 📊 Prestatiebenchmarks
 
-| Operatie | Standaard RAG | Verbeterd Multimodaal | Verbetering |
-|----------|---------------|-----------------------|-------------|
-| PDF-verwerking | 2.5s/pagina | 0.8s/pagina | 3.1x sneller |
-| Tabelextractie | N.v.t. | 0.3s/tabel | Nieuwe functie |
-| Afbeeldingsextractie | N.v.t. | 0.2s/afbeelding | Nieuwe functie |
-| Query-tijd | 450ms | 380ms | 1.2x sneller |
-| Geheugengebruik | 4.2GB | 3.8GB | 10% minder |
 
 ## 🐛 Probleemoplossing
 
@@ -282,6 +275,14 @@ manager = VectorStoreManager(aangepaste_instellingen)
    apt-get install tesseract-ocr-nld  # Nederlands
    apt-get install tesseract-ocr-eng  # Engels
    ```
+
+5. **Ontbrekende PATH variabelen**
+   - Zorg ervoor dat `tesseract` en `poppler` in je PATH staan
+   - Voeg toe aan `.bashrc` of `.bash_profile`:
+     ```bash
+     export PATH=$PATH:/path/to/tesseract.exe
+     export PATH=$PATH:/path/to/poppler/bin
+     ```
 
 ## 📄 Licentie
 
