@@ -139,3 +139,7 @@ Thumbs.db
 # IDE settings
 .vscode/
 .idea/
+
+*/OUD
+/pdf--faiss-databases/*
+models_cache/*
