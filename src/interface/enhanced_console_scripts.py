@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 
 
 def load_settings(settings_path="settings.json"):
-    """Load settings with enhanced defaults."""
+    """Load settings with model caching defaults."""
     try:
         with open(settings_path, 'r') as f:
             settings = json.load(f)
@@ -59,15 +59,23 @@ def load_settings(settings_path="settings.json"):
         print(f"❌ Error loading settings: {e}")
         settings = {}
 
-    # Add enhanced defaults with compatibility checks
+    # Add model caching defaults
     enhanced_defaults = {
         "device": "cuda" if TORCH_AVAILABLE and torch.cuda.is_available() else "cpu",
-        "batch_size": 16,  # Very conservative for compatibility
-        "enable_caching": False,  # Disable initially to avoid issues
+        "batch_size": 16,
+        "embeddings_model_path": "sentence-transformers/all-MiniLM-L6-v2",
+
+        # Model caching
+        "enable_model_caching": True,
+        "model_cache_directory": "models_cache",
+        "preload_models": True,
+
+        # Existing settings
+        "enable_caching": False,
         "enable_deduplication": True,
         "auto_detect_language": True,
-        "quality_threshold": 0.5,  # Lower threshold to get more content
-        "max_workers": 2,  # Very conservative for stability
+        "quality_threshold": 0.5,
+        "max_workers": 2,
         "include_tables": True,
         "include_images": True,
         "include_headers": True,
@@ -76,7 +84,6 @@ def load_settings(settings_path="settings.json"):
     }
 
     return {**enhanced_defaults, **settings}
-
 
 def enhanced_console_uploader():
     """

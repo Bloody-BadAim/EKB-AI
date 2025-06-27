@@ -26,7 +26,6 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
 )
-logger = logging.getLogger(__name__)
 
 # Add project root to path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -41,7 +40,7 @@ except ImportError as e:
     st.stop()
 
 
-class CompleteStreamlitRAG:
+class StreamlitRAG:
     """Complete RAG system in Streamlit with multimodal support."""
 
     def __init__(self):
@@ -139,7 +138,6 @@ class CompleteStreamlitRAG:
                     st.session_state.vector_manager = VectorStoreManager(settings)
                     st.success("✅ Multimodal RAG system initialized!")
                 except Exception as e:
-                    logger.exception("Exception during system initialization")
                     st.error(f"❌ Failed to initialize system: {e}")
                     st.stop()
 
@@ -152,8 +150,7 @@ class CompleteStreamlitRAG:
                     settings = json.load(f)
             else:
                 settings = {}
-        except Exception as e:
-            logger.exception("Exception in _load_settings")
+        except:
             settings = {}
 
         # Multimodal-optimized defaults
@@ -332,7 +329,6 @@ class CompleteStreamlitRAG:
                 st.error("❌ Failed to create vectorstore")
 
         except Exception as e:
-            logger.exception("Exception in _process_uploaded_files")
             st.error(f"❌ Error processing files: {e}")
             st.exception(e)
 
@@ -429,7 +425,6 @@ class CompleteStreamlitRAG:
                     st.warning("⚠️ No results found. Try different keywords.")
 
         except Exception as e:
-            logger.exception("Exception in _perform_multimodal_search")
             st.error(f"❌ Search failed: {e}")
             st.exception(e)
 
@@ -507,43 +502,137 @@ class CompleteStreamlitRAG:
                         self._display_images(images, i)
 
     def _display_tables(self, tables: List[Dict], result_idx: int):
-        """Display tables in a structured format."""
+        """Display tables in a structured format with proper error handling."""
         for j, table in enumerate(tables):
             st.subheader(f"Table {j + 1}")
 
             if isinstance(table, dict):
-                if table.get("headers") and table.get("rows"):
+                headers = table.get("headers", [])
+                rows = table.get("rows", [])
+
+                # FIXED: Better validation and handling
+                if headers and rows:
                     try:
-                        df = pd.DataFrame(table["rows"], columns=table["headers"])
-                        # Display options
-                        col1, col2 = st.columns([3, 1])
-                        with col1:
-                            st.dataframe(df, use_container_width=True, height=300)
+                        # Clean and validate headers
+                        clean_headers = []
+                        for header in headers:
+                            if header and str(header).strip():
+                                clean_headers.append(str(header).strip())
+                            else:
+                                clean_headers.append(f"Column_{len(clean_headers) + 1}")
 
-                        with col2:
-                            # Download options
-                            csv = df.to_csv(index=False)
-                            st.download_button(
-                                "📥 CSV",
-                                data=csv,
-                                file_name=f"table_r{result_idx}_t{j}.csv",
-                                mime="text/csv",
-                                key=f"csv_{result_idx}_{j}"
-                            )
+                        # Ensure we have at least one header
+                        if not clean_headers:
+                            clean_headers = [f"Column_{i + 1}" for i in range(len(rows[0]) if rows else 1)]
 
-                            # Table info
-                            st.caption(f"Format: {table.get('format', 'unknown')}")
-                            st.caption(f"Size: {len(table['headers'])}×{len(table['rows'])}")
+                        # Clean and validate rows
+                        clean_rows = []
+                        expected_cols = len(clean_headers)
+
+                        for row_idx, row in enumerate(rows):
+                            if isinstance(row, (list, tuple)):
+                                clean_row = []
+                                for cell in row:
+                                    # Convert cell to string and clean
+                                    cell_str = str(cell).strip() if cell is not None else ""
+                                    clean_row.append(cell_str)
+
+                                # FIXED: Adjust row length to match headers
+                                if len(clean_row) > expected_cols:
+                                    # Truncate extra columns
+                                    clean_row = clean_row[:expected_cols]
+                                    st.warning(
+                                        f"⚠️ Row {row_idx + 1} had {len(row)} columns, truncated to {expected_cols}")
+                                elif len(clean_row) < expected_cols:
+                                    # Pad with empty strings
+                                    clean_row.extend([""] * (expected_cols - len(clean_row)))
+                                    st.info(f"ℹ️ Row {row_idx + 1} had {len(row)} columns, padded to {expected_cols}")
+
+                                clean_rows.append(clean_row)
+                            else:
+                                # Handle single value rows
+                                single_value = str(row).strip() if row is not None else ""
+                                padded_row = [single_value] + [""] * (expected_cols - 1)
+                                clean_rows.append(padded_row)
+
+                        # Create DataFrame with proper error handling
+                        if clean_rows:
+                            try:
+                                df = pd.DataFrame(clean_rows, columns=clean_headers)
+
+                                # Display options
+                                col1, col2 = st.columns([3, 1])
+
+                                with col1:
+                                    st.dataframe(df, use_container_width=True, height=300)
+
+                                with col2:
+                                    # Table info
+                                    st.caption(f"📊 **Table Info:**")
+                                    st.caption(f"Size: {len(clean_headers)}×{len(clean_rows)}")
+                                    st.caption(f"Format: {table.get('format', 'unknown')}")
+
+                                    # Download options
+                                    csv = df.to_csv(index=False)
+                                    st.download_button(
+                                        "📥 Download CSV",
+                                        data=csv,
+                                        file_name=f"table_r{result_idx}_t{j}.csv",
+                                        mime="text/csv",
+                                        key=f"csv_{result_idx}_{j}"
+                                    )
+
+                            except Exception as df_error:
+                                st.error(f"❌ Error creating DataFrame: {df_error}")
+                                # Fallback to simple display
+                                self._display_table_fallback(table, j, result_idx)
+
+                        else:
+                            st.warning("⚠️ Table has no valid data rows")
+                            self._display_table_fallback(table, j, result_idx)
 
                     except Exception as e:
-                        logger.exception("Exception in _display_tables")
-                        st.error(f"Error displaying table: {e}")
-                        st.code(table.get("raw_text", str(table)), language="text")
+                        st.error(f"❌ Error processing table structure: {e}")
+                        # Show debug info
+                        with st.expander("🔧 Debug Info", expanded=False):
+                            st.write("**Headers:**", headers)
+                            st.write("**First few rows:**", rows[:3] if rows else "No rows")
+                            st.write("**Headers length:**", len(headers))
+                            st.write("**Row lengths:**",
+                                     [len(row) if isinstance(row, (list, tuple)) else 1 for row in rows[:5]])
+
+                        # Fallback display
+                        self._display_table_fallback(table, j, result_idx)
+
                 else:
-                    # Display raw text
-                    st.code(table.get("raw_text", str(table)), language="text")
+                    # No structured data - display raw text
+                    self._display_table_fallback(table, j, result_idx)
+
             else:
+                # Table is not a dict
                 st.code(str(table), language="text")
+
+    def _display_table_fallback(self, table: Dict, table_idx: int, result_idx: int):
+        """Fallback method to display table when structured display fails."""
+        st.write("**Raw Table Data:**")
+
+        # Try to display raw text if available
+        raw_text = table.get("raw_text", "")
+        if raw_text:
+            st.code(raw_text, language="text")
+        else:
+            # Display the table dict structure
+            st.json(table)
+
+        # Still provide download option
+        if raw_text:
+            st.download_button(
+                "📥 Download Raw Text",
+                data=raw_text,
+                file_name=f"table_raw_r{result_idx}_t{table_idx}.txt",
+                mime="text/plain",
+                key=f"raw_{result_idx}_{table_idx}"
+            )
 
     def _display_images(self, images: List[Dict], result_idx: int):
         """Display images from base64 data."""
@@ -586,7 +675,6 @@ class CompleteStreamlitRAG:
                         )
 
                     except Exception as e:
-                        logger.exception("Exception in _display_images")
                         st.error(f"Could not display image: {e}")
                         st.json(image)
                 else:
@@ -658,7 +746,6 @@ class CompleteStreamlitRAG:
                     )
 
         except Exception as e:
-            logger.exception("Exception in _display_vectorstore_info")
             st.error(f"Error loading vectorstore info: {e}")
 
     def _refresh_vectorstore_list(self):
@@ -668,81 +755,457 @@ class CompleteStreamlitRAG:
                 databases = st.session_state.vector_manager.list_databases()
                 st.session_state.vectorstores_list = databases
         except Exception as e:
-            logger.exception("Exception in _refresh_vectorstore_list")
             st.error(f"Error refreshing vectorstore list: {e}")
 
     def _render_manage_tab(self):
-        """Render the vectorstore management tab with multimodal info."""
+        """Render the vectorstore management tab with multimodal info and cache management."""
         st.header("📊 Manage Multimodal Vectorstores")
 
+        # ============================================================================
+        # MODEL CACHE MANAGEMENT SECTION
+        # ============================================================================
+        st.subheader("🔧 Model Cache Management")
+
+        with st.container():
+            st.markdown('<div class="multimodal-container">', unsafe_allow_html=True)
+
+            if st.session_state.vector_manager:
+                try:
+                    cache_info = st.session_state.vector_manager.get_cache_info()
+                    cache_sizes = cache_info["sizes_mb"]
+
+                    # Cache Status Overview
+                    col1, col2, col3, col4 = st.columns(4)
+
+                    with col1:
+                        st.metric(
+                            "Cache Status",
+                            "Enabled" if cache_info['enabled'] else "Disabled",
+                            delta="Active" if cache_info['enabled'] else "Inactive"
+                        )
+
+                    with col2:
+                        st.metric(
+                            "Total Cache Size",
+                            f"{cache_sizes['total']:.1f} MB",
+                            delta=f"{cache_sizes['total']:.0f} MB saved"
+                        )
+
+                    with col3:
+                        st.metric(
+                            "Embeddings Cache",
+                            f"{cache_sizes['embeddings']:.1f} MB",
+                            delta="Ready" if cache_sizes['embeddings'] > 0 else "Empty"
+                        )
+
+                    with col4:
+                        st.metric(
+                            "ML Models Cache",
+                            f"{cache_sizes['table_models']:.1f} MB",
+                            delta="Ready" if cache_sizes['table_models'] > 0 else "Empty"
+                        )
+
+                    # Detailed Cache Information
+                    with st.expander("📋 Detailed Cache Information", expanded=False):
+                        col1, col2 = st.columns(2)
+
+                        with col1:
+                            st.write("**Cache Directories:**")
+                            st.code(f"""
+    Cache Root: {cache_info['cache_root']}
+    ├── embeddings/     {cache_sizes['embeddings']:.1f} MB
+    ├── unstructured/   {cache_sizes['unstructured']:.1f} MB  
+    ├── table_models/   {cache_sizes['table_models']:.1f} MB
+    ├── torch/          {cache_sizes['torch']:.1f} MB
+    └── huggingface/    {cache_sizes['huggingface']:.1f} MB
+                            """, language="text")
+
+                        with col2:
+                            st.write("**Cache Statistics:**")
+                            st.json({
+                                "enabled": cache_info['enabled'],
+                                "total_size_mb": round(cache_sizes['total'], 2),
+                                "component_sizes": {
+                                    "embeddings": round(cache_sizes['embeddings'], 2),
+                                    "unstructured": round(cache_sizes['unstructured'], 2),
+                                    "table_models": round(cache_sizes['table_models'], 2),
+                                    "torch": round(cache_sizes['torch'], 2),
+                                    "huggingface": round(cache_sizes['huggingface'], 2)
+                                }
+                            })
+
+                    # Cache Management Actions
+                    st.write("**Cache Actions:**")
+                    col1, col2, col3, col4 = st.columns(4)
+
+                    with col1:
+                        if st.button("🔄 Preload All Models", type="primary"):
+                            with st.spinner("⏳ Preloading models to cache..."):
+                                try:
+                                    st.session_state.vector_manager.preload_models()
+                                    st.success("✅ All models preloaded successfully!")
+                                    st.balloons()
+                                    time.sleep(1)
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"❌ Failed to preload models: {e}")
+
+                    with col2:
+                        if st.button("📊 Refresh Cache Info"):
+                            st.success("✅ Cache information refreshed!")
+                            st.rerun()
+
+                    with col3:
+                        if st.button("🗑️ Clear Cache", type="secondary"):
+                            if st.session_state.get('confirm_clear_cache', False):
+                                with st.spinner("🗑️ Clearing model cache..."):
+                                    try:
+                                        if st.session_state.vector_manager.clear_model_cache():
+                                            st.success("✅ Model cache cleared successfully!")
+                                            st.session_state['confirm_clear_cache'] = False
+                                            time.sleep(1)
+                                            st.rerun()
+                                        else:
+                                            st.error("❌ Failed to clear cache")
+                                    except Exception as e:
+                                        st.error(f"❌ Error clearing cache: {e}")
+                            else:
+                                st.session_state['confirm_clear_cache'] = True
+                                st.warning("⚠️ Click again to confirm cache deletion")
+
+                    with col4:
+                        # Download cache report
+                        cache_report = {
+                            "timestamp": datetime.now().isoformat(),
+                            "cache_info": cache_info,
+                            "system_info": {
+                                "python_version": sys.version,
+                                "platform": sys.platform
+                            }
+                        }
+
+                        cache_report_json = json.dumps(cache_report, indent=2, default=str)
+                        st.download_button(
+                            "📥 Download Report",
+                            data=cache_report_json,
+                            file_name=f"cache_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+                            mime="application/json"
+                        )
+
+                    # Cache Tips
+                    st.info("""
+                    💡 **Cache Management Tips:**
+                    • **Preload Models**: Download all required models once for faster future use
+                    • **Monitor Size**: Keep an eye on cache size, especially on systems with limited storage
+                    • **Clear When Needed**: Clear cache if you encounter model-related errors or want to free space
+                    • **First Run**: Initial model downloads may take 5-10 minutes but subsequent runs will be much faster
+                    """)
+
+                except Exception as e:
+                    st.error(f"❌ Error loading cache information: {e}")
+                    st.write("Cache management unavailable")
+
+            else:
+                st.warning("⚠️ Vector manager not initialized. Cache management unavailable.")
+
+            st.markdown('</div>', unsafe_allow_html=True)
+
+        # ============================================================================
+        # VECTORSTORE MANAGEMENT SECTION
+        # ============================================================================
+        st.subheader("📚 Vectorstore Management")
+
         # Refresh button
-        if st.button("🔄 Refresh Vectorstore List"):
-            self._refresh_vectorstore_list()
+        col1, col2 = st.columns([1, 4])
+        with col1:
+            if st.button("🔄 Refresh Vectorstore List"):
+                self._refresh_vectorstore_list()
+                st.success("✅ Vectorstore list refreshed!")
+
+        with col2:
+            # Quick stats if we have vectorstores
+            if st.session_state.vectorstores_list:
+                total_vectorstores = len(st.session_state.vectorstores_list)
+                total_files = sum(len(db.get('processed_files', [])) for db in st.session_state.vectorstores_list)
+                total_chunks = sum(db.get('total_chunks', 0) for db in st.session_state.vectorstores_list)
+                total_tables = sum(db.get('total_tables', 0) for db in st.session_state.vectorstores_list)
+                total_images = sum(db.get('total_images', 0) for db in st.session_state.vectorstores_list)
+
+                st.write(
+                    f"📊 **Overview:** {total_vectorstores} vectorstores • {total_files} files • {total_chunks} chunks • {total_tables} tables • {total_images} images")
 
         # Display vectorstores
         if st.session_state.vectorstores_list:
-            st.subheader(f"📚 Available Vectorstores ({len(st.session_state.vectorstores_list)})")
+            st.write(f"### 📂 Available Vectorstores ({len(st.session_state.vectorstores_list)})")
 
-            for i, db_info in enumerate(st.session_state.vectorstores_list):
-                with st.expander(f"📂 {db_info.get('name', 'Unknown')}", expanded=False):
-                    # Basic info and multimodal stats
-                    col1, col2 = st.columns(2)
+            # Category filter
+            categories = list(set(db.get('category', 'Unknown') for db in st.session_state.vectorstores_list))
+            if len(categories) > 1:
+                selected_category = st.selectbox(
+                    "Filter by Category:",
+                    ["All"] + sorted(categories),
+                    key="category_filter"
+                )
+
+                if selected_category != "All":
+                    filtered_vectorstores = [db for db in st.session_state.vectorstores_list
+                                             if db.get('category', 'Unknown') == selected_category]
+                else:
+                    filtered_vectorstores = st.session_state.vectorstores_list
+            else:
+                filtered_vectorstores = st.session_state.vectorstores_list
+
+            # Sort options
+            sort_options = {
+                "Created (Newest First)": lambda x: x.get('created_timestamp', ''),
+                "Created (Oldest First)": lambda x: x.get('created_timestamp', ''),
+                "Name (A-Z)": lambda x: x.get('name', '').lower(),
+                "Name (Z-A)": lambda x: x.get('name', '').lower(),
+                "Size (Largest First)": lambda x: x.get('database_size_mb', 0),
+                "Size (Smallest First)": lambda x: x.get('database_size_mb', 0)
+            }
+
+            sort_by = st.selectbox("Sort by:", list(sort_options.keys()), key="sort_vectorstores")
+
+            reverse_sort = sort_by in ["Created (Newest First)", "Name (Z-A)", "Size (Largest First)"]
+            sorted_vectorstores = sorted(filtered_vectorstores, key=sort_options[sort_by], reverse=reverse_sort)
+
+            # Display each vectorstore
+            for i, db_info in enumerate(sorted_vectorstores):
+                with st.expander(
+                        f"📂 {db_info.get('name', 'Unknown')} "
+                        f"({db_info.get('category', 'Unknown')}) • "
+                        f"{len(db_info.get('processed_files', []))} files • "
+                        f"{db_info.get('database_size_mb', 0):.1f} MB",
+                        expanded=False
+                ):
+                    # Vectorstore details in columns
+                    col1, col2, col3 = st.columns(3)
 
                     with col1:
-                        st.write("**Basic Info:**")
+                        st.write("**📋 Basic Information:**")
+                        st.write(f"• **Name:** {db_info.get('name', 'Unknown')}")
                         st.write(f"• **Category:** {db_info.get('category', 'Unknown')}")
                         st.write(f"• **Files:** {len(db_info.get('processed_files', []))}")
-                        st.write(f"• **Chunks:** {db_info.get('total_chunks', 0)}")
+                        st.write(f"• **Chunks:** {db_info.get('total_chunks', 0):,}")
                         st.write(f"• **Languages:** {', '.join(db_info.get('languages', ['Unknown']))}")
+                        st.write(f"• **Size:** {db_info.get('database_size_mb', 0):.1f} MB")
 
                     with col2:
-                        st.write("**Multimodal Content:**")
-                        st.write(f"• **📊 Tables:** {db_info.get('total_tables', 0)}")
-                        st.write(f"• **🖼️ Images:** {db_info.get('total_images', 0)}")
+                        st.write("**🎨 Multimodal Content:**")
+                        st.write(f"• **📊 Tables:** {db_info.get('total_tables', 0):,}")
+                        st.write(f"• **🖼️ Images:** {db_info.get('total_images', 0):,}")
+
                         multimodal_stats = db_info.get('multimodal_stats', {})
                         if multimodal_stats:
-                            st.write(f"• **With tables:** {multimodal_stats.get('chunks_with_tables', 0)} chunks")
-                            st.write(f"• **With images:** {multimodal_stats.get('chunks_with_images', 0)} chunks")
+                            st.write(f"• **With tables:** {multimodal_stats.get('chunks_with_tables', 0):,} chunks")
+                            st.write(f"• **With images:** {multimodal_stats.get('chunks_with_images', 0):,} chunks")
+                            st.write(f"• **With both:** {multimodal_stats.get('chunks_with_both', 0):,} chunks")
 
+                        # Calculate multimodal percentage
+                        total_chunks = db_info.get('total_chunks', 0)
+                        if total_chunks > 0:
+                            multimodal_chunks = multimodal_stats.get('chunks_with_tables', 0) + multimodal_stats.get(
+                                'chunks_with_images', 0) - multimodal_stats.get('chunks_with_both', 0)
+                            multimodal_percent = (multimodal_chunks / total_chunks) * 100
+                            st.write(f"• **Multimodal ratio:** {multimodal_percent:.1f}%")
+
+                    with col3:
+                        st.write("**⏰ Metadata:**")
+                        created_time = db_info.get('created_timestamp', 'Unknown')
+                        if created_time != 'Unknown':
+                            try:
+                                from datetime import datetime
+                                dt = datetime.fromisoformat(created_time.replace('Z', '+00:00'))
+                                formatted_time = dt.strftime('%Y-%m-%d %H:%M')
+                                st.write(f"• **Created:** {formatted_time}")
+                            except:
+                                st.write(f"• **Created:** {created_time}")
+                        else:
+                            st.write(f"• **Created:** {created_time}")
+
+                        processing_time = db_info.get('processing_time', 0)
+                        st.write(f"• **Processing time:** {processing_time:.1f}s")
+
+                        # File list
+                        files = db_info.get('processed_files', [])
+                        if files:
+                            st.write("• **Files processed:**")
+                            for file in files[:3]:  # Show first 3 files
+                                st.write(f"  - {file}")
+                            if len(files) > 3:
+                                st.write(f"  ... and {len(files) - 3} more")
 
                     # Action buttons
-                    col1, col2, = st.columns(2)
+                    st.write("**🎯 Actions:**")
+                    col1, col2, col3, col4 = st.columns(4)
 
                     with col1:
-                        if st.button(f"🔍 Select", key=f"select_{i}"):
+                        if st.button("🔍 Select & Use", key=f"select_{i}"):
                             st.session_state.current_vectorstore = db_info.get('path')
                             st.success(f"✅ Selected: {db_info.get('name')}")
+                            time.sleep(1)
                             st.rerun()
 
                     with col2:
-                        if st.button(f"📊 Detailed Stats", key=f"stats_{i}"):
+                        if st.button("📊 Detailed Stats", key=f"stats_{i}"):
                             self._show_detailed_stats(db_info.get('path'))
 
+                    with col3:
+                        if st.button("💾 Export Info", key=f"export_{i}"):
+                            export_data = {
+                                "vectorstore_info": db_info,
+                                "export_timestamp": datetime.now().isoformat(),
+                                "export_type": "vectorstore_metadata"
+                            }
+
+                            export_json = json.dumps(export_data, indent=2, default=str)
+                            st.download_button(
+                                "📥 Download JSON",
+                                data=export_json,
+                                file_name=f"vectorstore_{db_info.get('name', 'unknown')}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json",
+                                mime="application/json",
+                                key=f"download_{i}"
+                            )
+
+                    with col4:
+                        if st.button("🗑️ Delete", key=f"delete_{i}", type="secondary"):
+                            if st.session_state.get(f'confirm_delete_{i}', False):
+                                try:
+                                    import shutil
+                                    db_path = db_info.get('path')
+                                    if db_path and os.path.exists(db_path):
+                                        shutil.rmtree(db_path)
+                                        st.success(f"✅ Deleted: {db_info.get('name')}")
+                                        self._refresh_vectorstore_list()
+                                        st.session_state[f'confirm_delete_{i}'] = False
+                                        time.sleep(1)
+                                        st.rerun()
+                                    else:
+                                        st.error("❌ Vectorstore path not found")
+                                except Exception as e:
+                                    st.error(f"❌ Failed to delete: {e}")
+                            else:
+                                st.session_state[f'confirm_delete_{i}'] = True
+                                st.warning("⚠️ Click again to confirm deletion")
+
+                    # Current selection indicator
+                    if st.session_state.current_vectorstore == db_info.get('path'):
+                        st.success("✅ **Currently selected vectorstore**")
+
         else:
-            st.info("No multimodal vectorstores found. Create one in the 'Upload & Process' tab.")
+            st.info("📭 No multimodal vectorstores found. Create one in the 'Upload & Process' tab.")
 
-            # Quick start guide
-            st.subheader("🚀 Quick Start Guide")
-            st.markdown("""
-            **Create your first multimodal vectorstore:**
+            # Quick start guide for empty state
+            with st.expander("🚀 Quick Start Guide", expanded=True):
+                st.markdown("""
+                **Create your first multimodal vectorstore:**
 
-            1. **Prepare PDFs** containing:
-               - 📝 Text content (manuals, documentation)
-               - 📊 Tables (specifications, data)
-               - 🖼️ Images (diagrams, charts)
+                1. **📁 Prepare PDFs** containing:
+                   - 📝 Text content (manuals, documentation)
+                   - 📊 Tables (specifications, data)
+                   - 🖼️ Images (diagrams, charts, screenshots)
 
-            2. Go to **📤 Upload & Process** tab
+                2. **📤 Go to Upload & Process tab**
 
-            3. Upload your PDFs and click **Process**
+                3. **⬆️ Upload your PDFs** and enter a name
 
-            4. The system will automatically:
-               - Extract all text content
-               - Parse and structure tables
-               - Extract and encode images
-               - Create searchable chunks
+                4. **🔨 Click Process** - the system will automatically:
+                   - Extract all text content with proper structure
+                   - Parse and structure tables for searchability
+                   - Extract and encode images with descriptions
+                   - Create semantic chunks with multimodal context
+                   - Build vector embeddings for similarity search
 
-            5. Come back here to query your multimodal content!
-            """)
+                5. **🔍 Query your content** using natural language in Dutch or English
+
+                6. **📊 Manage everything** here in this tab!
+
+                **🎯 Pro Tips:**
+                - Use descriptive names for your vectorstores
+                - Group related documents in the same vectorstore
+                - The system works best with PDFs that have clear structure
+                - Images and tables are automatically described and made searchable
+                """)
+
+        # ============================================================================
+        # SYSTEM STATUS SECTION
+        # ============================================================================
+        st.subheader("🖥️ System Status")
+
+        with st.container():
+            st.markdown('<div class="multimodal-container">', unsafe_allow_html=True)
+
+            if st.session_state.vector_manager:
+                try:
+                    # Get system stats
+                    system_stats = st.session_state.vector_manager.get_statistics()
+                    system_info = system_stats.get('system', {})
+
+                    col1, col2, col3, col4 = st.columns(4)
+
+                    with col1:
+                        device = system_info.get('device', 'unknown')
+                        st.metric("Compute Device", device.upper(), delta="GPU" if "cuda" in device else "CPU")
+
+                    with col2:
+                        multimodal_enabled = system_info.get('multimodal_enabled', False)
+                        st.metric("Multimodal Support", "Enabled" if multimodal_enabled else "Disabled",
+                                  delta="Active" if multimodal_enabled else "Inactive")
+
+                    with col3:
+                        extract_images = system_info.get('extract_images', False)
+                        st.metric("Image Extraction", "On" if extract_images else "Off",
+                                  delta="Ready" if extract_images else "Disabled")
+
+                    with col4:
+                        include_tables = system_info.get('include_tables', False)
+                        st.metric("Table Processing", "On" if include_tables else "Off",
+                                  delta="Ready" if include_tables else "Disabled")
+
+                    # System capabilities
+                    with st.expander("🔧 System Capabilities", expanded=False):
+                        col1, col2 = st.columns(2)
+
+                        with col1:
+                            st.write("**✅ Enabled Features:**")
+                            features = []
+                            if system_info.get('multimodal_enabled'): features.append("📊 Multimodal Processing")
+                            if system_info.get('extract_images'): features.append("🖼️ Image Extraction")
+                            if system_info.get('include_tables'): features.append("📋 Table Processing")
+
+                            for feature in features:
+                                st.write(f"• {feature}")
+
+                            if not features:
+                                st.write("• Basic text processing only")
+
+                        with col2:
+                            st.write("**🖥️ System Information:**")
+                            st.write(f"• **Compute device:** {system_info.get('device', 'unknown')}")
+                            st.write(f"• **Python version:** {sys.version.split()[0]}")
+                            st.write(f"• **Platform:** {sys.platform}")
+
+                            # Check for optional dependencies
+                            try:
+                                import torch
+                                st.write(f"• **PyTorch:** {torch.__version__}")
+                            except ImportError:
+                                st.write("• **PyTorch:** Not available")
+
+                            try:
+                                import PIL
+                                st.write(f"• **PIL:** {PIL.__version__}")
+                            except ImportError:
+                                st.write("• **PIL:** Not available")
+
+                except Exception as e:
+                    st.error(f"❌ Error loading system status: {e}")
+
+            else:
+                st.warning("⚠️ System information unavailable - vector manager not initialized")
+
+            st.markdown('</div>', unsafe_allow_html=True)
 
     def _show_detailed_stats(self, db_path: str):
         """Show detailed statistics for a vectorstore."""
@@ -775,13 +1238,12 @@ class CompleteStreamlitRAG:
                         st.metric("With Images", multimodal.get("chunks_with_images", 0))
 
         except Exception as e:
-            logger.exception("Exception in _show_detailed_stats")
             st.error(f"Error loading detailed stats: {e}")
 
 
 def main():
     """Main application entry point."""
-    app = CompleteStreamlitRAG()
+    app = StreamlitRAG()
     app.run()
 
 

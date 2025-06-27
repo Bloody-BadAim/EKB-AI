@@ -20,8 +20,8 @@ class SettingsManager:
     # Default settings for the entire RAG system
     DEFAULT_SETTINGS = {
         # ===== CORE PROCESSING =====
-        "chunk_size": 1024,
-        "chunk_overlap": 200,
+        "chunk_size": 3072,
+        "chunk_overlap": 800,
         "nr_of_workers": min(8, os.cpu_count() or 4),
         "parallel_processing": True,
         "memory_efficient": True,
@@ -156,37 +156,74 @@ class SettingsManager:
         """Find settings.json file in current or parent directories."""
         if settings_file:
             path = Path(settings_file)
+            logger.debug(f"Explicit settings file provided: {path}")
             if path.exists():
+                logger.debug(f"Explicit settings file exists: {path}")
                 return path
             else:
                 logger.warning(f"Specified settings file not found: {settings_file}")
 
-        # Look for settings.json in current directory and up to 3 parent directories
+        # Get the directory where SettingsManager.py is located
+        current_file_dir = Path(__file__).resolve().parent  # src/utils/
+        logger.debug(f"SettingsManager file location: {current_file_dir}")
+
+        # Check in the parent directory of SettingsManager (src/)
+        src_settings = current_file_dir.parent / "settings.json"
+        logger.debug(f"Checking src/settings.json at: {src_settings}")
+        if src_settings.exists():
+            logger.info(f"Found settings.json at: {src_settings}")
+            return src_settings
+
+        # Check in project root (parent of src/)
+        project_root_settings = current_file_dir.parent.parent / "settings.json"
+        logger.debug(f"Checking project root settings.json at: {project_root_settings}")
+        if project_root_settings.exists():
+            logger.info(f"Found settings.json at: {project_root_settings}")
+            return project_root_settings
+
+        # Look for settings.json in current working directory and up to 3 parent directories
         current_dir = Path.cwd()
-        for _ in range(4):  # Current + 3 parents
+        logger.debug(f"Starting search from current directory: {current_dir}")
+
+        for i in range(4):  # Current + 3 parents
             settings_path = current_dir / "settings.json"
+            logger.debug(f"Checking for settings.json at: {settings_path}")
+
             if settings_path.exists():
                 logger.info(f"Found settings.json at: {settings_path}")
                 return settings_path
-            current_dir = current_dir.parent
 
-        logger.info("No settings.json found, using defaults")
+            current_dir = current_dir.parent
+            logger.debug(f"Moving to parent directory: {current_dir}")
+
+        logger.info("No settings.json found in any search locations")
         return None
 
     def _load_settings(self) -> Dict[str, Any]:
         """Load settings from JSON file with defaults fallback."""
-        # Start with defaults
+        # Start with defaults as base
         settings = self.DEFAULT_SETTINGS.copy()
+
+        logger.debug(f"Starting with defaults - chunk_size: {settings.get('chunk_size')}")
 
         if self.settings_file and self.settings_file.exists():
             try:
                 with open(self.settings_file, 'r', encoding='utf-8') as f:
                     file_settings = json.load(f)
 
-                # Update defaults with file settings
-                settings.update(file_settings)
+                # Filter out comment keys (starting with //) from file settings
+                clean_file_settings = {k: v for k, v in file_settings.items()
+                                       if not k.startswith("//")}
+
+                logger.debug(f"Loaded from file - chunk_size: {clean_file_settings.get('chunk_size', 'NOT FOUND')}")
+
+                # OVERRIDE defaults with file settings (this is the key fix)
+                settings.update(clean_file_settings)
+
+                logger.debug(f"After file override - chunk_size: {settings.get('chunk_size')}")
+
                 # Log which settings were loaded vs defaulted
-                file_keys = set(file_settings.keys())
+                file_keys = set(clean_file_settings.keys())
                 default_keys = set(self.DEFAULT_SETTINGS.keys())
 
                 new_from_file = file_keys - default_keys
@@ -206,8 +243,12 @@ class SettingsManager:
         else:
             logger.info("Using default settings (no settings.json found)")
 
+        logger.debug(f"Before intelligent defaults - chunk_size: {settings.get('chunk_size')}")
+
         # Apply intelligent defaults based on system capabilities
         settings = self._apply_intelligent_defaults(settings)
+
+        logger.debug(f"Final chunk_size: {settings.get('chunk_size')}")
 
         return settings
 
